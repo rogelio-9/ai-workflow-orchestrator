@@ -141,6 +141,25 @@ def unblocked_steps(dag_json: dict, done: set[str]) -> list[dict]:
     ]
 
 
+def mark_running(engine, run_id: str) -> None:
+    """Move a run from PENDING to RUNNING the first time a worker takes a step.
+
+    Nothing set this before: a fresh run went PENDING straight to COMPLETE, so
+    the API reported "pending" for a run whose steps were already finishing.
+    Written here rather than at publish time because it should mean "a worker
+    has it", not "a message was sent" -- with no worker consuming, PENDING is
+    the truthful state.
+
+    Guarded on the current status so a redelivery cannot walk a finished run
+    backwards.
+    """
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE runs SET status='RUNNING' WHERE id = :run_id AND status = 'PENDING'"),
+            {"run_id": run_id},
+        )
+
+
 def write_step_result(engine, payload: dict, result: dict, status: str) -> None:
     """Record what this step produced.
 
@@ -306,6 +325,7 @@ def main() -> None:
                     msg.offset(),
                     attempt,
                 )
+                mark_running(engine, run_id)
                 result = execute_step(payload)
                 write_step_result(engine, payload, result, "SUCCESS")
 
