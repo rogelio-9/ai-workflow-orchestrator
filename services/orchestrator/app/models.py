@@ -19,6 +19,11 @@ class Workflow(Base):
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     dag_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
     version: Mapped[int | None] = mapped_column(Integer, server_default=text("1"))
+    # Set instead of deleting the row: steps, runs and step_results all point
+    # back here, and cascading would take the run history with it.
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
