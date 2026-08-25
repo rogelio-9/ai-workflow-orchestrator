@@ -102,3 +102,9 @@ export const RUN_TRACE = gql`
     }
   }
 `;
+
+export const DELETE_WORKFLOW = gql`
+  mutation DeleteWorkflow($id: UUID!) {
+    deleteWorkflow(id: $id)
+  }
+`;

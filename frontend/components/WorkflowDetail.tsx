@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@apollo/client/react";
 import { WORKFLOW, type WorkflowDetail as Detail } from "@/lib/queries";
 import { NO_POLLING, intervalForRuns } from "@/lib/polling";
+import { DeleteButton } from "./DeleteButton";
 import { LiveIndicator } from "./LiveIndicator";
 import { RunButton } from "./RunButton";
 import { RunHistory } from "./RunHistory";
@@ -70,6 +71,7 @@ export function WorkflowDetail({ id }: { id: string }) {
         <div className="run-control">
           <LiveIndicator intervalMs={interval} />
           <RunButton workflowId={workflow.id} />
+          <DeleteButton workflowId={workflow.id} name={workflow.name} />
         </div>
       </div>
       <p className="muted">

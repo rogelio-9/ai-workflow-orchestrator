@@ -538,3 +538,21 @@ a.run-id:hover { text-decoration: underline; color: var(--foreground); }
 @media (prefers-reduced-motion: reduce) {
   .live-dot { animation: none; }
 }
+
+.button-danger {
+  border-color: #e03131;
+  color: #e03131;
+  background: transparent;
+}
+
+.button-danger:hover:not(:disabled) {
+  background: #e03131;
+  color: #fff;
+}
+
+.confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
