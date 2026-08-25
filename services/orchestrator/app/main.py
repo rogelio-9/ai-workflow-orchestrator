@@ -34,15 +34,26 @@ def create_workflow(payload: WorkflowCreate, db: Session = Depends(get_db)):
     return workflow
 
 
+def live_workflow(db: Session, workflow_id: uuid.UUID) -> Workflow:
+    """Fetch a workflow that has not been deleted, or 404.
+
+    Deleted is indistinguishable from absent on purpose: once a caller has
+    deleted something, "it is gone" is the only answer that is useful, and a
+    distinct 410 would just be a second thing to handle.
+    """
+    workflow = db.get(Workflow, workflow_id)
+    if workflow is None or workflow.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    return workflow
+
+
 @app.get("/workflows", response_model=list[WorkflowRead])
 def list_workflows(db: Session = Depends(get_db)):
-    return db.query(Workflow).all()
+    return db.query(Workflow).filter(Workflow.deleted_at.is_(None)).all()
 
 @app.get("/workflows/{workflow_id}", response_model=WorkflowRead)
 def get_workflow(workflow_id: uuid.UUID, db: Session = Depends(get_db)):
-    workflow = db.get(Workflow, workflow_id)
-    if workflow is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    workflow = live_workflow(db, workflow_id)
     return workflow
 
 @app.patch("/workflows/{workflow_id}", response_model=WorkflowRead)
@@ -51,9 +62,7 @@ def update_workflow(
     payload: WorkflowUpdate,
     db: Session = Depends(get_db),
 ):
-    workflow = db.get(Workflow, workflow_id)
-    if workflow is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    workflow = live_workflow(db, workflow_id)
 
     changes = payload.model_dump(exclude_unset=True)
     for field, value in changes.items():
@@ -75,18 +84,22 @@ def update_workflow(
 
 @app.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_workflow(workflow_id: uuid.UUID, db: Session = Depends(get_db)):
-    workflow = db.get(Workflow, workflow_id)
-    if workflow is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    """Soft delete.
 
-    db.delete(workflow)
+    db.delete() raised ForeignKeyViolation for anything that had ever been
+    materialised into steps -- which is every workflow, since creation writes
+    them. Cascading would have worked and taken the run history with it.
+    """
+    workflow = live_workflow(db, workflow_id)
+    workflow.deleted_at = datetime.now(timezone.utc)
     db.commit()
 
 @app.post("/runs", response_model=RunRead, status_code=status.HTTP_201_CREATED)
 def create_run(payload: RunCreate, db: Session = Depends(get_db)):
-    workflow = db.get(Workflow, payload.workflow_id)
-    if workflow is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found")
+    # A deleted workflow cannot be started. Without this the run would be
+    # created and published, spending worker time and LLM budget on something
+    # the owner has already thrown away.
+    workflow = live_workflow(db, payload.workflow_id)
 
     try:
         topological_sort(workflow.dag_json)
@@ -169,4 +182,4 @@ def get_run(run_id: uuid.UUID, db: Session = Depends(get_db)):
 @app.get("/health")
 def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
-    return {"status": "ok", "reload": "works"}
+    return {"status": "ok"}
