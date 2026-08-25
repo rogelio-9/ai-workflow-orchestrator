@@ -41,9 +41,17 @@ async def _request(method: str, path: str, **kwargs) -> dict:
     if response.is_error:
         # Surface the orchestrator's own reason. Collapsing it into a generic
         # message would hide "workflow not found" and "dag has a cycle" behind
-        # the same string.
-        detail = response.json().get("detail", response.text)
+        # the same string. Falling back to the raw text because an error is
+        # exactly when the body might not be the JSON we expect.
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
         raise ValueError(f"orchestrator returned {response.status_code}: {detail}")
+
+    # DELETE answers 204 with no body, and .json() raises on empty content.
+    if not response.content:
+        return {}
 
     return response.json()
 
@@ -54,6 +62,10 @@ async def _post(path: str, **kwargs) -> dict:
 
 async def _patch(path: str, **kwargs) -> dict:
     return await _request("PATCH", path, **kwargs)
+
+
+async def _delete(path: str, **kwargs) -> None:
+    await _request("DELETE", path, **kwargs)
 
 
 def _throttle(info: Info) -> None:
@@ -83,7 +95,8 @@ class NotFound(Exception):
 
 async def _require_workflow(info: Info, workflow_id: uuid.UUID) -> None:
     rows = await rows_async(
-        "SELECT 1 FROM workflows WHERE id = :id AND created_by = :user_id",
+        "SELECT 1 FROM workflows "
+        "WHERE id = :id AND created_by = :user_id AND deleted_at IS NULL",
         id=workflow_id,
         user_id=info.context["user_id"],
     )
@@ -98,7 +111,7 @@ async def _require_run(info: Info, run_id: uuid.UUID) -> None:
         """
         SELECT 1 FROM runs r
         JOIN workflows w ON w.id = r.workflow_id
-        WHERE r.id = :id AND w.created_by = :user_id
+        WHERE r.id = :id AND w.created_by = :user_id AND w.deleted_at IS NULL
         """,
         id=run_id,
         user_id=info.context["user_id"],
@@ -156,6 +169,18 @@ class Mutation:
 
         body = await _patch(f"/workflows/{id}", json=changes)
         return WorkflowRef(id=body["id"], name=body["name"], version=body["version"])
+
+    @strawberry.mutation
+    async def delete_workflow(self, info: Info, id: uuid.UUID) -> bool:
+        """Soft delete, so the run history survives.
+
+        Returns a plain boolean rather than the deleted workflow: handing back
+        an object that no longer exists invites a client to keep rendering it.
+        """
+        _throttle(info)
+        await _require_workflow(info, id)
+        await _delete(f"/workflows/{id}")
+        return True
 
     @strawberry.mutation
     async def run_workflow(

@@ -74,6 +74,7 @@ mutation ($id: UUID!) {
   updateWorkflow(id: $id, name: "renamed-by-bob") { id version }
 }
 """
+DELETE = "mutation ($id: UUID!) { deleteWorkflow(id: $id) }"
 
 
 async def test_running_someone_elses_workflow_is_refused(alice_and_bob):
@@ -128,3 +129,31 @@ async def test_the_check_runs_before_the_orchestrator_is_called(
     # which is what makes the assertion above meaningful rather than vacuous.
     owner = await mutate(RUN, alice_and_bob["alice"], id=str(alice_and_bob["workflow"]))
     assert "not found" not in str(owner.errors[0].message)
+
+
+async def test_deleting_someone_elses_workflow_is_refused(alice_and_bob):
+    result = await mutate(DELETE, alice_and_bob["bob"], id=str(alice_and_bob["workflow"]))
+    assert result.errors
+    assert "not found" in str(result.errors[0].message)
+
+    # The destructive one, so the refusal is checked against the row rather
+    # than only against the message.
+    with engine.connect() as conn:
+        deleted = conn.execute(
+            text("SELECT deleted_at FROM workflows WHERE id = :id"),
+            {"id": str(alice_and_bob["workflow"])},
+        ).scalar_one()
+    assert deleted is None
+
+
+async def test_a_deleted_workflow_can_no_longer_be_run(alice_and_bob):
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE workflows SET deleted_at = now() WHERE id = :id"),
+            {"id": str(alice_and_bob["workflow"])},
+        )
+
+    # Even for the owner: deleted means gone, not merely hidden from listings.
+    result = await mutate(RUN, alice_and_bob["alice"], id=str(alice_and_bob["workflow"]))
+    assert result.errors
+    assert "not found" in str(result.errors[0].message)

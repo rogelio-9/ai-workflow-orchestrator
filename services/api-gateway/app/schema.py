@@ -91,7 +91,7 @@ class Query:
         rows = await _rows_async(
             """
             SELECT id, name, dag_json, version, created_at, updated_at
-            FROM workflows WHERE created_by = :user_id
+            FROM workflows WHERE created_by = :user_id AND deleted_at IS NULL
             ORDER BY created_at DESC
             """,
             user_id=info.context["user_id"],
@@ -106,7 +106,7 @@ class Query:
         rows = await _rows_async(
             """
             SELECT id, name, dag_json, version, created_at, updated_at
-            FROM workflows WHERE id = :id AND created_by = :user_id
+            FROM workflows WHERE id = :id AND created_by = :user_id AND deleted_at IS NULL
             """,
             id=id,
             user_id=info.context["user_id"],
@@ -123,7 +123,7 @@ class Query:
                    r.workflow_version, r.started_at, r.ended_at
             FROM runs r
             JOIN workflows w ON w.id = r.workflow_id
-            WHERE r.id = :id AND w.created_by = :user_id
+            WHERE r.id = :id AND w.created_by = :user_id AND w.deleted_at IS NULL
             """,
             id=id,
             user_id=info.context["user_id"],
