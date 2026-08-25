@@ -38,6 +38,11 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
+      # Failures inside this window do not count toward `retries` and do not
+      # mark the container unhealthy. Without it the restart above is useless
+      # to anything else: kafka recovers, but orchestrator and llm-worker have
+      # already aborted on `depends_on: service_healthy` by then.
+      start_period: 90s
 
   # Topics were created by hand on D8 and D10, which meant a `compose down`
   # silently destroyed them: auto-create is off, so the producer's delivery
