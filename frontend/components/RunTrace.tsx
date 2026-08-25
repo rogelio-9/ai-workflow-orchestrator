@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@apollo/client/react";
 import { RUN_TRACE } from "@/lib/queries";
+import { NO_POLLING, intervalForRun } from "@/lib/polling";
 import type { DagJson } from "@/lib/layout";
 import {
   formatMs,
@@ -12,6 +13,7 @@ import {
   type NodeTrace,
   type StepResult,
 } from "@/lib/trace";
+import { LiveIndicator } from "./LiveIndicator";
 import { TraceCanvas } from "./TraceCanvas";
 
 type RunTraceData = {
@@ -88,9 +90,22 @@ function StepRow({ node }: { node: NodeTrace }) {
 }
 
 export function RunTrace({ id }: { id: string }) {
-  const { data, loading, error } = useQuery<RunTraceData>(RUN_TRACE, { variables: { id } });
+  const { data, loading, error, startPolling, stopPolling } = useQuery<RunTraceData>(
+    RUN_TRACE,
+    { variables: { id } },
+  );
 
-  if (loading) return <p className="state">Loading run…</p>;
+  const interval = data?.run ? intervalForRun(data.run) : NO_POLLING;
+  useEffect(() => {
+    if (interval === NO_POLLING) {
+      stopPolling();
+      return;
+    }
+    startPolling(interval);
+    return () => stopPolling();
+  }, [interval, startPolling, stopPolling]);
+
+  if (loading && !data) return <p className="state">Loading run…</p>;
   if (error) {
     return (
       <div className="state" data-kind="error">
@@ -138,7 +153,10 @@ export function RunTrace({ id }: { id: string }) {
         <h1>
           Run <code>{run.id.slice(0, 8)}</code>
         </h1>
-        <span className="badge" data-status={run.status}>{run.status}</span>
+        <div className="run-control">
+          <LiveIndicator intervalMs={interval} />
+          <span className="badge" data-status={run.status}>{run.status}</span>
+        </div>
       </div>
 
       <p className="muted">

@@ -511,3 +511,30 @@ a {
 
 a.run-id { text-decoration: none; }
 a.run-id:hover { text-decoration: underline; color: var(--foreground); }
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #1971c2;
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+/* Respecting the OS setting: a dot blinking forever is a real problem for
+   some readers, and the colour alone still says the page is live. */
+@media (prefers-reduced-motion: reduce) {
+  .live-dot { animation: none; }
+}

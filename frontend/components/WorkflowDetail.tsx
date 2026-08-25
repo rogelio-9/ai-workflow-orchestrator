@@ -1,18 +1,37 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { useQuery } from "@apollo/client/react";
 import { WORKFLOW, type WorkflowDetail as Detail } from "@/lib/queries";
+import { NO_POLLING, intervalForRuns } from "@/lib/polling";
+import { LiveIndicator } from "./LiveIndicator";
 import { RunButton } from "./RunButton";
 import { RunHistory } from "./RunHistory";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 
 export function WorkflowDetail({ id }: { id: string }) {
-  const { data, loading, error } = useQuery<{ workflow: Detail | null }>(WORKFLOW, {
-    variables: { id },
-  });
+  const { data, loading, error, startPolling, stopPolling } = useQuery<{
+    workflow: Detail | null;
+  }>(WORKFLOW, { variables: { id } });
 
-  if (loading) return <p className="state">Loading workflow…</p>;
+  // Driven by an effect rather than the hook's pollInterval option, which
+  // would have to read `data` inside its own destructuring -- a temporal dead
+  // zone, not merely awkward. The interval is recomputed each render, so
+  // polling stops on its own once the last run reaches a terminal state.
+  const interval = intervalForRuns(data?.workflow?.runs ?? []);
+  useEffect(() => {
+    if (interval === NO_POLLING) {
+      stopPolling();
+      return;
+    }
+    startPolling(interval);
+    return () => stopPolling();
+  }, [interval, startPolling, stopPolling]);
+
+  // Only before the first result. A poll flips `loading` back to true, and
+  // returning the placeholder then would blank the page once a second.
+  if (loading && !data) return <p className="state">Loading workflow…</p>;
 
   if (error) {
     return (
@@ -48,7 +67,10 @@ export function WorkflowDetail({ id }: { id: string }) {
       </p>
       <div className="detail-heading">
         <h1>{workflow.name}</h1>
-        <RunButton workflowId={workflow.id} />
+        <div className="run-control">
+          <LiveIndicator intervalMs={interval} />
+          <RunButton workflowId={workflow.id} />
+        </div>
       </div>
       <p className="muted">
         v{workflow.version} · {workflow.runs.length} run
