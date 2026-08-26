@@ -87,3 +87,26 @@ def test_a_valid_graph_still_sorts():
         {"nodes": [{"id": "b", "depends_on": ["a"]}, {"id": "a"}]}
     )
     assert order == ["a", "b"]
+
+
+def test_a_step_type_no_worker_owns_is_rejected():
+    from app.dag_parser import UnrunnableStepType
+
+    # Routed nowhere, so the workflow would be accepted, run, and hang with no
+    # error anywhere -- the message was never delivered to anything.
+    with pytest.raises(UnrunnableStepType) as exc:
+        topological_sort({"nodes": [{"id": "a", "type": "router"}]})
+    assert "router" in str(exc.value)
+
+
+def test_the_step_types_that_do_have_workers_are_accepted():
+    order = topological_sort(
+        {
+            "nodes": [
+                {"id": "fetch", "type": "tool_call"},
+                {"id": "sum", "type": "llm_call", "depends_on": ["fetch"]},
+                {"id": "implicit"},
+            ]
+        }
+    )
+    assert set(order) == {"fetch", "sum", "implicit"}

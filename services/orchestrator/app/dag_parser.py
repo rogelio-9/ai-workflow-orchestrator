@@ -1,6 +1,8 @@
 from collections import deque
 from typing import Any
 
+from routing import UnroutableStep, topic_for
+
 
 class InvalidDag(Exception):
     """The graph cannot be executed as written. Distinct exception types rather
@@ -14,6 +16,10 @@ class CycleError(InvalidDag):
 
 class UnknownDependency(InvalidDag):
     """A depends_on names an id that is not a node in this graph."""
+
+
+class UnrunnableStepType(InvalidDag):
+    """A node has a type no worker owns."""
 
 
 class DuplicateNodeId(InvalidDag):
@@ -44,6 +50,15 @@ def validate(dag_json: dict[str, Any]) -> None:
                     f"node {node['id']!r} depends on {dep!r}, which is not a node "
                     "in this workflow"
                 )
+
+    # Refused at write time. A type with no worker routes nowhere, so the
+    # workflow would be accepted, run, and hang -- with no error to read,
+    # because nothing ever received the message.
+    for node in nodes:
+        try:
+            topic_for(node.get("type"))
+        except UnroutableStep as exc:
+            raise UnrunnableStepType(f"node {node['id']!r}: {exc}") from None
 
 
 def topological_sort(dag_json: dict[str, Any]) -> list[str]:
