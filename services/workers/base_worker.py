@@ -15,6 +15,7 @@ import grpc
 import gateway_client
 import tools
 from routing import DLQ_TOPIC, UnroutableStep, topic_for
+from templating import TemplateError, render_config
 
 logging.basicConfig(
     level=logging.INFO,
@@ -150,6 +151,61 @@ def unblocked_steps(dag_json: dict, done: set[str]) -> list[dict]:
     ]
 
 
+def load_upstream_outputs(engine, run_id: str) -> dict[str, dict]:
+    """node_id -> the output of its most recent successful attempt.
+
+    Only successes: a template reading a failed step's output would render the
+    error message into a prompt as though it were content.
+
+    Ordered by time rather than attempt, for the same reason failed_nodes is --
+    a user-initiated retry continues the count now, but rows written before
+    that change restart at 1, so attempt is not monotonic across the table.
+    """
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT DISTINCT ON (s.node_id) s.node_id, sr.output_json
+                FROM step_results sr
+                JOIN steps s ON s.id = sr.step_id
+                WHERE sr.run_id = :run_id AND sr.status = 'SUCCESS'
+                ORDER BY s.node_id, sr.created_at DESC
+                """
+            ),
+            {"run_id": run_id},
+        ).all()
+    return {node_id: (output or {}) for node_id, output in rows}
+
+
+def load_input_vars(engine, run_id: str) -> dict:
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT input_vars FROM runs WHERE id = :run_id"),
+            {"run_id": run_id},
+        ).first()
+    return (row[0] if row and row[0] else {})
+
+
+def resolve_config(engine, payload: dict) -> dict:
+    """Substitute {{ }} references in this step's config before it runs.
+
+    Resolved here rather than at publish time: the values a step needs come
+    from steps that had not finished when the message was written.
+    """
+    config = payload.get("config") or {}
+    try:
+        return render_config(
+            config,
+            inputs=load_input_vars(engine, payload["run_id"]),
+            steps=load_upstream_outputs(engine, payload["run_id"]),
+        )
+    except TemplateError as exc:
+        # Terminal: the reference will not resolve on a second attempt either,
+        # and an unresolved variable is a prompt that produces a confident
+        # wrong answer rather than an obvious failure.
+        raise TerminalStepError(str(exc)) from None
+
+
 def mark_running(engine, run_id: str) -> None:
     """Move a run from PENDING to RUNNING the first time a worker takes a step.
 
@@ -203,7 +259,7 @@ def write_step_result(engine, payload: dict, result: dict, status: str) -> None:
         )
 
 
-def execute_tool_step(payload: dict) -> dict:
+def execute_tool_step(payload: dict, config: dict) -> dict:
     """Run a tool_call.
 
     Tool failures are terminal: a 404, a blocked address or a non-text response
@@ -213,12 +269,12 @@ def execute_tool_step(payload: dict) -> dict:
     to be wrong.
     """
     try:
-        return tools.run_tool(payload.get("config") or {})
+        return tools.run_tool(config)
     except tools.ToolError as exc:
         raise TerminalStepError(str(exc)) from None
 
 
-def execute_step(payload: dict) -> dict:
+def execute_step(payload: dict, config: dict | None = None) -> dict:
     """Run the step and return what to persist.
 
     Raises rather than returning None for anything it cannot execute: the
@@ -238,18 +294,19 @@ def execute_step(payload: dict) -> dict:
             f"step type {step_type!r} arrived at the {STEP_TYPE!r} worker"
         )
 
-    if step_type == "tool_call":
-        return execute_tool_step(payload)
+    # Rendered by the caller, which has the engine. Falls back to the raw
+    # config so the pure-logic tests can call this without a database.
+    config = payload.get("config") or {} if config is None else config
 
-    config = payload.get("config") or {}
+    if step_type == "tool_call":
+        return execute_tool_step(payload, config)
+
     model = config.get("model")
     if not model:
         # Terminal: a step with no model can never succeed, so surface it
         # rather than letting the retry ladder discover it three times.
         raise TerminalStepError(f"node_id={node_id} is an llm_call with no config.model")
 
-    # TODO(chaining): {{var}} substitution from upstream outputs lands with
-    # variable chaining; for now the template is used verbatim.
     prompt = config.get("prompt_template", "")
 
     response = gateway_client.run_completion(
@@ -348,7 +405,7 @@ def main() -> None:
                     attempt,
                 )
                 mark_running(engine, run_id)
-                result = execute_step(payload)
+                result = execute_step(payload, resolve_config(engine, payload))
                 write_step_result(engine, payload, result, "SUCCESS")
 
                 done_key = f"run:{run_id}:steps_done"
