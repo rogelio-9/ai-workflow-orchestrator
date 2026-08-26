@@ -110,3 +110,65 @@ def test_the_step_types_that_do_have_workers_are_accepted():
         }
     )
     assert set(order) == {"fetch", "sum", "implicit"}
+
+
+def test_a_template_referencing_an_unknown_node_is_rejected():
+    from app.dag_parser import UnresolvableReference
+
+    with pytest.raises(UnresolvableReference) as exc:
+        topological_sort(
+            {
+                "nodes": [
+                    {"id": "a", "config": {"prompt_template": "{{ steps.ghost.content }}"}}
+                ]
+            }
+        )
+    assert "ghost" in str(exc.value)
+
+
+def test_reading_from_a_node_that_is_not_an_ancestor_is_rejected():
+    from app.dag_parser import UnresolvableReference
+
+    # b and c run in parallel. b's value is there or not depending on timing,
+    # which is the kind of bug that passes locally and fails under load.
+    with pytest.raises(UnresolvableReference) as exc:
+        topological_sort(
+            {
+                "nodes": [
+                    {"id": "a"},
+                    {"id": "b", "depends_on": ["a"]},
+                    {
+                        "id": "c",
+                        "depends_on": ["a"],
+                        "config": {"prompt_template": "{{ steps.b.completion }}"},
+                    },
+                ]
+            }
+        )
+    assert "depends_on" in str(exc.value)
+
+
+def test_reading_from_a_grandparent_is_allowed():
+    # Transitive, not direct: requiring a direct edge would force workflows to
+    # declare dependencies they do not have just to read a value.
+    order = topological_sort(
+        {
+            "nodes": [
+                {"id": "a", "config": {"prompt_template": "start"}},
+                {"id": "b", "depends_on": ["a"]},
+                {
+                    "id": "c",
+                    "depends_on": ["b"],
+                    "config": {"prompt_template": "{{ steps.a.completion }}"},
+                },
+            ]
+        }
+    )
+    assert order.index("a") < order.index("c")
+
+
+def test_reading_a_run_input_needs_no_dependency():
+    order = topological_sort(
+        {"nodes": [{"id": "a", "config": {"prompt_template": "{{ input.url }}"}}]}
+    )
+    assert order == ["a"]

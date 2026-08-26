@@ -2,6 +2,7 @@ from collections import deque
 from typing import Any
 
 from routing import UnroutableStep, topic_for
+from templating import referenced_steps
 
 
 class InvalidDag(Exception):
@@ -20,6 +21,10 @@ class UnknownDependency(InvalidDag):
 
 class UnrunnableStepType(InvalidDag):
     """A node has a type no worker owns."""
+
+
+class UnresolvableReference(InvalidDag):
+    """A {{ steps.x.y }} template reads from a node that cannot have run yet."""
 
 
 class DuplicateNodeId(InvalidDag):
@@ -59,6 +64,64 @@ def validate(dag_json: dict[str, Any]) -> None:
             topic_for(node.get("type"))
         except UnroutableStep as exc:
             raise UnrunnableStepType(f"node {node['id']!r}: {exc}") from None
+
+    _validate_references(nodes)
+
+
+def ancestors(nodes: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Every node each node transitively depends on.
+
+    Transitive rather than direct: a template may legitimately read from a
+    grandparent, and requiring a direct edge would force workflows to declare
+    dependencies they do not actually have.
+    """
+    direct = {n["id"]: set(n.get("depends_on") or []) for n in nodes}
+    resolved: dict[str, set[str]] = {}
+
+    def walk(node_id: str, seen: set[str]) -> set[str]:
+        if node_id in resolved:
+            return resolved[node_id]
+        # Guards against recursing forever on a cycle; the cycle itself is
+        # reported by topological_sort, which has a better message for it.
+        if node_id in seen:
+            return set()
+        collected = set()
+        for parent in direct.get(node_id, ()):
+            collected.add(parent)
+            collected |= walk(parent, seen | {node_id})
+        resolved[node_id] = collected
+        return collected
+
+    for node in nodes:
+        walk(node["id"], set())
+    return resolved
+
+
+def _validate_references(nodes: list[dict[str, Any]]) -> None:
+    """Every {{ steps.x.y }} must name a node this one runs after.
+
+    Checked at write time because the alternative is discovering it mid-run,
+    after earlier steps have already spent tokens. A reference to a node that
+    is not an ancestor is the subtle case: it exists, so it looks fine, but
+    nothing orders the two and the value is there or not depending on timing.
+    """
+    known = {n["id"] for n in nodes}
+    upstream = ancestors(nodes)
+
+    for node in nodes:
+        for value in (node.get("config") or {}).values():
+            for target in referenced_steps(value):
+                if target not in known:
+                    raise UnresolvableReference(
+                        f"node {node['id']!r} reads {{{{ steps.{target}... }}}}, "
+                        f"but {target!r} is not a node in this workflow"
+                    )
+                if target not in upstream.get(node["id"], set()):
+                    raise UnresolvableReference(
+                        f"node {node['id']!r} reads from {target!r}, which it does "
+                        f"not depend on; add {target!r} to its depends_on so it is "
+                        "guaranteed to have run first"
+                    )
 
 
 def topological_sort(dag_json: dict[str, Any]) -> list[str]:
