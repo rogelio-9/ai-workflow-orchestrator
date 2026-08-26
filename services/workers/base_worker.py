@@ -13,6 +13,8 @@ from sqlalchemy import create_engine, text
 import grpc
 
 import gateway_client
+import tools
+from routing import DLQ_TOPIC, UnroutableStep, topic_for
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,11 +22,18 @@ logging.basicConfig(
 )
 log = logging.getLogger("base_worker")
 
-TOPIC = "workflow.tasks"
+# Which step type this process owns. One image, one entrypoint, two services
+# in compose -- the alternative is a second near-identical worker module that
+# drifts from this one the first time either is edited.
+STEP_TYPE = os.environ.get("WORKER_STEP_TYPE", "llm_call")
+TOPIC = topic_for(STEP_TYPE)
+
+# Per step type. Sharing a group across types would have them compete for the
+# same partitions and rebalance each other for no reason -- they consume
+# different topics and their work is unrelated.
+CONSUMER_GROUP = os.environ.get("WORKER_GROUP", f"workflow-workers-{STEP_TYPE}")
 
 MAX_ATTEMPTS = 3
-
-DLQ_TOPIC = "workflow.tasks.dlq"
 
 LOCK_TTL_SECONDS = 60
 PROCESSED_TTL_SECONDS = 60 * 60 * 24
@@ -63,7 +72,7 @@ def build_consumer() -> Consumer:
     return Consumer(
         {
             "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"],
-            "group.id": "workflow-workers",
+            "group.id": CONSUMER_GROUP,
             "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
         }
@@ -194,6 +203,21 @@ def write_step_result(engine, payload: dict, result: dict, status: str) -> None:
         )
 
 
+def execute_tool_step(payload: dict) -> dict:
+    """Run a tool_call.
+
+    Tool failures are terminal: a 404, a blocked address or a non-text response
+    will read the same way on a second attempt. Network faults surface as
+    ToolError too, which does cost a genuine retry -- accepted for now, because
+    misclassifying a permanent failure as retryable is the more expensive way
+    to be wrong.
+    """
+    try:
+        return tools.run_tool(payload.get("config") or {})
+    except tools.ToolError as exc:
+        raise TerminalStepError(str(exc)) from None
+
+
 def execute_step(payload: dict) -> dict:
     """Run the step and return what to persist.
 
@@ -204,20 +228,18 @@ def execute_step(payload: dict) -> dict:
     if node_id in FAIL_STEPS:
         raise RuntimeError(f"injected failure for node_id={node_id}")
 
-    step_type = payload.get("step_type")
-    if step_type != "llm_call":
-        # Fails rather than skipping. Returning None here marked the step done
-        # and published its dependents, so a tool_call nothing executes still
-        # satisfied the steps that consumed its output -- the run reported
-        # COMPLETE having never fetched anything.
-        #
-        # TODO(workers): tool_call and router need their own consumer groups.
-        # A single group means one worker receives each message, so a second
-        # worker type cannot simply ignore what it does not own; until then,
-        # failing loudly beats a run that lies.
+    step_type = payload.get("step_type") or "llm_call"
+    if step_type != STEP_TYPE:
+        # Routing puts each type on its own topic, so this should be
+        # unreachable. Kept because the failure it guards against is silent:
+        # a message that no worker executes leaves the run hanging with
+        # nothing in any log to explain it.
         raise TerminalStepError(
-            f"no worker owns step type {step_type!r} (this worker runs llm_call)"
+            f"step type {step_type!r} arrived at the {STEP_TYPE!r} worker"
         )
+
+    if step_type == "tool_call":
+        return execute_tool_step(payload)
 
     config = payload.get("config") or {}
     model = config.get("model")
@@ -255,7 +277,7 @@ def main() -> None:
     producer = build_producer()
     engine = build_engine()
     consumer.subscribe([TOPIC])
-    log.info("subscribed to %s", TOPIC)
+    log.info("subscribed to %s as %s (step_type=%s)", TOPIC, CONSUMER_GROUP, STEP_TYPE)
 
     try:
         while running:
@@ -338,9 +360,13 @@ def main() -> None:
                 step_ids = load_step_ids(engine, run_id)
                 published_at = datetime.now(timezone.utc).isoformat()
                 for node in unblocked_steps(dag_json, done):
-                    log.info("publishing unblocked node_id=%s", node["id"])
+                    # Routed by the downstream node's type, not this worker's:
+                    # an llm_call completing can unblock a tool_call, and it
+                    # belongs on the tool topic.
+                    target = topic_for(node.get("type"))
+                    log.info("publishing unblocked node_id=%s to %s", node["id"], target)
                     producer.produce(
-                        TOPIC,
+                        target,
                         key=msg.key(),
                         value=json.dumps(
                             {

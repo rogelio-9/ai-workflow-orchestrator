@@ -12,9 +12,11 @@ from sqlalchemy import create_engine, text
 from app.main import app
 
 WORKER = Path(__file__).resolve().parents[2] / "workers" / "base_worker.py"
-# The worker imports the generated gRPC stubs, which live outside any one
-# service -- the same path the gateway's Dockerfile puts on PYTHONPATH.
+# The worker imports the generated gRPC stubs and the shared topic routing,
+# both of which live outside any one service -- the same paths the worker's
+# Dockerfile puts on PYTHONPATH.
 GEN = Path(__file__).resolve().parents[3] / "gen"
+SHARED = Path(__file__).resolve().parents[3] / "shared"
 
 BOOT_TIMEOUT_SECONDS = 30
 RUN_TIMEOUT_SECONDS = 60
@@ -60,7 +62,7 @@ def worker(tmp_path):
             "KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"
         ),
         "REDIS_URL": os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
-        "PYTHONPATH": str(GEN),
+        "PYTHONPATH": os.pathsep.join([str(GEN), str(SHARED)]),
         "LLM_GATEWAY_GRPC": os.environ.get("LLM_GATEWAY_GRPC", "localhost:50052"),
     }
 
