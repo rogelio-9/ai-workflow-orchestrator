@@ -4,9 +4,9 @@ import os
 
 from confluent_kafka import Producer
 
-logger = logging.getLogger(__name__)
+from routing import topic_for
 
-TOPIC_TASKS = "workflow.tasks"
+logger = logging.getLogger(__name__)
 
 _producer = Producer(
     {
@@ -24,8 +24,11 @@ def _on_delivery(err, msg):
 
 
 def publish_step(step_message: dict) -> None:
+    # Routed by step type. Publishing everything to one topic meant whichever
+    # worker happened to consume a message owned it, regardless of whether it
+    # could run it.
     _producer.produce(
-        topic=TOPIC_TASKS,
+        topic=topic_for(step_message.get("step_type")),
         key=step_message["run_id"],
         value=json.dumps(step_message),
         on_delivery=_on_delivery,

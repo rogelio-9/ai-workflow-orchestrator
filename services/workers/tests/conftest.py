@@ -12,6 +12,6 @@ from pathlib import Path
 WORKERS = Path(__file__).resolve().parent.parent
 REPO = WORKERS.parent.parent
 
-for path in (WORKERS, REPO / "gen"):
+for path in (WORKERS, REPO / "gen", REPO / "shared"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))

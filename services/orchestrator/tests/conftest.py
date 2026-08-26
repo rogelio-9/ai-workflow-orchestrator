@@ -10,6 +10,8 @@ test says "not exercised", which is different from passing.
 """
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -23,3 +25,10 @@ def _requires_postgres():
             conn.execute(text("SELECT 1"))
     except Exception as exc:
         pytest.skip(f"postgres not reachable: {exc}", allow_module_level=True)
+
+
+# shared/ is on PYTHONPATH inside the image; a local pytest run gets neither
+# that nor the mount, so routing would fail to import.
+_SHARED = Path(__file__).resolve().parents[3] / "shared"
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))

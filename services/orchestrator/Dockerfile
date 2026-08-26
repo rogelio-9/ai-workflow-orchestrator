@@ -2,12 +2,18 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Dependencies copied and installed before app code so this layer
-# caches and only rebuilds when requirements.txt changes
-COPY requirements.txt .
+# Root build context, same as the workers: shared/ has to be reachable, and it
+# is not underneath this service's directory.
+COPY services/orchestrator/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+# One copy of the topic routing, imported by both sides. Publishing to a topic
+# nothing consumes is silent -- the run just never starts -- so the orchestrator
+# and the workers must not each keep their own idea of where work goes.
+COPY shared/ ./shared/
+COPY services/orchestrator/ ./
+
+ENV PYTHONPATH=/app/shared:/app
 
 EXPOSE 8000
 

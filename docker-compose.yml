@@ -57,7 +57,8 @@ services:
     # line indented further than the first, which breaks the command apart.
     command: >
       bash -c "
-      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks --partitions 3 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.llm --partitions 3 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.tool --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.dlq --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:29092 --list
       "
@@ -89,10 +90,16 @@ services:
       retries: 5
   
   orchestrator:
-    build: ./services/orchestrator
+    build:
+      context: .
+      dockerfile: services/orchestrator/Dockerfile
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     volumes:
       - ./services/orchestrator:/app
+      # Mounting the service over /app hides the image's copy of shared/, so
+      # it is mounted back in. Without this the container starts, --reload
+      # works, and every import of routing fails.
+      - ./shared:/app/shared
     ports:
       - "8000:8000"
     depends_on:
@@ -197,6 +204,31 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       REDIS_URL: redis://redis:6379
       LLM_GATEWAY_GRPC: llm-gateway:50052
+      WORKER_STEP_TYPE: llm_call
+
+  # Same image, different step type. Split so the two scale independently: a
+  # tool call waits on somebody else's server and costs nothing, an llm call is
+  # slow and rate limited. Sharing a process would let a burst of fetches sit
+  # behind a queue of inference.
+  tool-worker:
+    build:
+      context: .
+      dockerfile: services/workers/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://orchestrator:orchestrator@postgres:5432/orchestrator
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_URL: redis://redis:6379
+      WORKER_STEP_TYPE: tool_call
+      # No llm-gateway dependency: this worker never calls it.
 
 volumes:
   postgres_data:
