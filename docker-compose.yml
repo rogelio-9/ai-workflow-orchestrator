@@ -59,6 +59,7 @@ services:
       bash -c "
       kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.llm --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.tool --partitions 3 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.router --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic workflow.tasks.dlq --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:29092 --list
       "
@@ -229,6 +230,28 @@ services:
       REDIS_URL: redis://redis:6379
       WORKER_STEP_TYPE: tool_call
       # No llm-gateway dependency: this worker never calls it.
+
+  # Routing is pure computation against results already in Postgres -- no
+  # network call, no model. Its own service anyway, because a router that
+  # queued behind slow inference would stall every branch downstream of it.
+  router-worker:
+    build:
+      context: .
+      dockerfile: services/workers/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://orchestrator:orchestrator@postgres:5432/orchestrator
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_URL: redis://redis:6379
+      WORKER_STEP_TYPE: router
 
 volumes:
   postgres_data:

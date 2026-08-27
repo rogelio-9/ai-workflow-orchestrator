@@ -15,6 +15,7 @@ import grpc
 import gateway_client
 import tools
 from routing import DLQ_TOPIC, UnroutableStep, topic_for
+from router import RouteError, choose, skipped_closure
 from templating import TemplateError, render_config
 
 logging.basicConfig(
@@ -274,6 +275,50 @@ def execute_tool_step(payload: dict, config: dict) -> dict:
         raise TerminalStepError(str(exc)) from None
 
 
+def execute_router_step(payload: dict, config: dict) -> dict:
+    """Decide which branch continues.
+
+    No network call and no model -- the value was already substituted from
+    upstream results, so this is pure computation over what the run has
+    produced so far.
+    """
+    value = config.get("value")
+    if value is None:
+        raise TerminalStepError(
+            f"node_id={payload.get('node_id')} is a router with no config.value"
+        )
+    try:
+        chosen = choose(config, str(value))
+    except RouteError as exc:
+        raise TerminalStepError(str(exc)) from None
+
+    return {"output_json": {"chosen": chosen, "value": str(value)}}
+
+
+def mark_skipped(engine, payload: dict, dag_json: dict, chosen: str,
+                 step_ids: dict[str, str]) -> set[str]:
+    """Record the branches this router did not take, and return their ids.
+
+    Written as real step_results rather than left absent. A node that simply
+    never appears is indistinguishable in a trace from one that was lost, and
+    "2/5 steps ran" on a routed workflow should read as a decision rather than
+    a defect.
+    """
+    skipped = skipped_closure(dag_json.get("nodes", []), chosen, payload["node_id"])
+
+    for node_id in skipped:
+        step_id = step_ids.get(node_id)
+        if step_id is None:
+            continue
+        write_step_result(
+            engine,
+            {**payload, "node_id": node_id, "step_id": step_id, "attempt": 1},
+            {"error_message": f"not taken: router chose {chosen!r}"},
+            "SKIPPED",
+        )
+    return skipped
+
+
 def execute_step(payload: dict, config: dict | None = None) -> dict:
     """Run the step and return what to persist.
 
@@ -300,6 +345,9 @@ def execute_step(payload: dict, config: dict | None = None) -> dict:
 
     if step_type == "tool_call":
         return execute_tool_step(payload, config)
+
+    if step_type == "router":
+        return execute_router_step(payload, config)
 
     model = config.get("model")
     if not model:
@@ -410,6 +458,23 @@ def main() -> None:
 
                 done_key = f"run:{run_id}:steps_done"
                 r.sadd(done_key, node_id)
+
+                if payload.get("step_type") == "router":
+                    # Added to the done set, not merely recorded: unblocked_steps
+                    # excludes what is done, so this is what stops the untaken
+                    # branch being published, and what lets the completion check
+                    # ever be satisfied on a graph that branches.
+                    skipped = mark_skipped(
+                        engine,
+                        payload,
+                        load_dag(engine, run_id),
+                        result["output_json"]["chosen"],
+                        load_step_ids(engine, run_id),
+                    )
+                    if skipped:
+                        r.sadd(done_key, *skipped)
+                        log.info("router chose %s, skipped %s",
+                                 result["output_json"]["chosen"], sorted(skipped))
                 r.expire(done_key, STEPS_DONE_TTL_SECONDS)
                 done = set(r.smembers(done_key))
 

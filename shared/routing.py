@@ -17,6 +17,7 @@ they want different partition counts.
 
 LLM_TOPIC = "workflow.tasks.llm"
 TOOL_TOPIC = "workflow.tasks.tool"
+ROUTER_TOPIC = "workflow.tasks.router"
 DLQ_TOPIC = "workflow.tasks.dlq"
 
 DEFAULT_STEP_TYPE = "llm_call"
@@ -25,6 +26,7 @@ DEFAULT_STEP_TYPE = "llm_call"
 TOPIC_FOR_STEP_TYPE = {
     "llm_call": LLM_TOPIC,
     "tool_call": TOOL_TOPIC,
+    "router": ROUTER_TOPIC,
 }
 
 

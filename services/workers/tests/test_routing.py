@@ -9,6 +9,7 @@ import pytest
 
 from routing import (
     LLM_TOPIC,
+    ROUTER_TOPIC,
     TOOL_TOPIC,
     UnroutableStep,
     known_step_types,
@@ -19,9 +20,10 @@ from routing import (
 def test_each_step_type_has_its_own_topic():
     assert topic_for("llm_call") == LLM_TOPIC
     assert topic_for("tool_call") == TOOL_TOPIC
+    assert topic_for("router") == ROUTER_TOPIC
     # Separate topics are the point: a worker should only ever receive work it
     # can actually do.
-    assert LLM_TOPIC != TOOL_TOPIC
+    assert len({LLM_TOPIC, TOOL_TOPIC, ROUTER_TOPIC}) == 3
 
 
 def test_a_missing_type_defaults_to_llm_call():
@@ -31,7 +33,7 @@ def test_a_missing_type_defaults_to_llm_call():
     assert topic_for("") == LLM_TOPIC
 
 
-@pytest.mark.parametrize("step_type", ["router", "transform", "webhook", "LLM_CALL"])
+@pytest.mark.parametrize("step_type", ["transform", "webhook", "notify", "LLM_CALL"])
 def test_an_unowned_step_type_is_refused_at_publish_time(step_type):
     # Loudly, and before the message is sent. Publishing it somewhere plausible
     # would leave the run hanging with nothing to explain why.
@@ -44,7 +46,7 @@ def test_the_error_names_the_types_that_do_work():
     # A caller reading this in an API response needs to know what to use
     # instead, not merely that they were wrong.
     with pytest.raises(UnroutableStep) as exc:
-        topic_for("router")
+        topic_for("transform")
     for known in known_step_types():
         assert known in str(exc.value)
 
