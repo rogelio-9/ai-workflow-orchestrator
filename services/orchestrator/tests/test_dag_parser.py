@@ -94,9 +94,13 @@ def test_a_step_type_no_worker_owns_is_rejected():
 
     # Routed nowhere, so the workflow would be accepted, run, and hang with no
     # error anywhere -- the message was never delivered to anything.
+    #
+    # 'transform' rather than 'router': router became a real step type when the
+    # router worker landed, which is exactly why this test names a type nothing
+    # owns rather than whichever one happened to be unimplemented.
     with pytest.raises(UnrunnableStepType) as exc:
-        topological_sort({"nodes": [{"id": "a", "type": "router"}]})
-    assert "router" in str(exc.value)
+        topological_sort({"nodes": [{"id": "a", "type": "transform"}]})
+    assert "transform" in str(exc.value)
 
 
 def test_the_step_types_that_do_have_workers_are_accepted():
@@ -172,3 +176,57 @@ def test_reading_a_run_input_needs_no_dependency():
         {"nodes": [{"id": "a", "config": {"prompt_template": "{{ input.url }}"}}]}
     )
     assert order == ["a"]
+
+
+ROUTER_DAG = {
+    "nodes": [
+        {"id": "classify", "config": {"model": "mock:echo"}},
+        {
+            "id": "r",
+            "type": "router",
+            "depends_on": ["classify"],
+            "config": {
+                "value": "{{ steps.classify.completion }}",
+                "routes": [{"equals": "yes", "to": "a"}],
+                "default": "b",
+            },
+        },
+        {"id": "a", "depends_on": ["r"], "config": {"model": "mock:echo"}},
+        {"id": "b", "depends_on": ["r"], "config": {"model": "mock:echo"}},
+    ]
+}
+
+
+def test_a_valid_router_graph_is_accepted():
+    order = topological_sort(ROUTER_DAG)
+    assert order.index("r") < order.index("a")
+
+
+def test_a_router_branching_to_a_node_that_does_not_depend_on_it_is_rejected():
+    from app.dag_parser import InvalidRoute
+
+    dag = {"nodes": [dict(n) for n in ROUTER_DAG["nodes"]]}
+    # 'a' keeps existing, so the id resolves -- but nothing orders it after the
+    # router, so the "chosen" branch may already have run or may never run.
+    dag["nodes"][2] = {"id": "a", "config": {"model": "mock:echo"}}
+    with pytest.raises(InvalidRoute) as exc:
+        topological_sort(dag)
+    assert "depends_on" in str(exc.value)
+
+
+def test_a_router_with_no_value_is_rejected():
+    from app.dag_parser import InvalidRoute
+
+    with pytest.raises(InvalidRoute):
+        topological_sort(
+            {"nodes": [{"id": "r", "type": "router", "config": {"default": "x"}}]}
+        )
+
+
+def test_a_router_with_no_branches_is_rejected():
+    from app.dag_parser import InvalidRoute
+
+    with pytest.raises(InvalidRoute):
+        topological_sort(
+            {"nodes": [{"id": "r", "type": "router", "config": {"value": "x"}}]}
+        )

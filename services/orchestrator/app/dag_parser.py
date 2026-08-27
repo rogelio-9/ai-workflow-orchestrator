@@ -2,6 +2,7 @@ from collections import deque
 from typing import Any
 
 from routing import UnroutableStep, topic_for
+from router import RouteError, targets as route_targets
 from templating import referenced_steps
 
 
@@ -25,6 +26,10 @@ class UnrunnableStepType(InvalidDag):
 
 class UnresolvableReference(InvalidDag):
     """A {{ steps.x.y }} template reads from a node that cannot have run yet."""
+
+
+class InvalidRoute(InvalidDag):
+    """A router names a branch that is not reachable from it."""
 
 
 class DuplicateNodeId(InvalidDag):
@@ -66,6 +71,7 @@ def validate(dag_json: dict[str, Any]) -> None:
             raise UnrunnableStepType(f"node {node['id']!r}: {exc}") from None
 
     _validate_references(nodes)
+    _validate_routers(nodes)
 
 
 def ancestors(nodes: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -122,6 +128,47 @@ def _validate_references(nodes: list[dict[str, Any]]) -> None:
                         f"not depend on; add {target!r} to its depends_on so it is "
                         "guaranteed to have run first"
                     )
+
+
+def _validate_routers(nodes: list[dict[str, Any]]) -> None:
+    """A router's branches must be nodes that depend on it.
+
+    Naming a node elsewhere in the graph looks like it works -- the id exists
+    -- but nothing orders the two, so the "chosen" branch may already have run,
+    or may never run. Requiring a real edge makes the branch visible on the
+    canvas, which is where a reader looks to understand what the router does.
+    """
+    known = {n["id"] for n in nodes}
+
+    for node in nodes:
+        if node.get("type") != "router":
+            continue
+
+        config = node.get("config") or {}
+        if not config.get("value"):
+            raise InvalidRoute(f"router {node['id']!r} has no config.value to route on")
+
+        branches = route_targets(config)
+        if not branches:
+            raise InvalidRoute(f"router {node['id']!r} has no routes and no default")
+
+        dependents = {
+            other["id"]
+            for other in nodes
+            if node["id"] in (other.get("depends_on") or [])
+        }
+
+        for branch in branches:
+            if branch not in known:
+                raise InvalidRoute(
+                    f"router {node['id']!r} routes to {branch!r}, which is not a "
+                    "node in this workflow"
+                )
+            if branch not in dependents:
+                raise InvalidRoute(
+                    f"router {node['id']!r} routes to {branch!r}, but {branch!r} "
+                    f"does not depend on it; add {node['id']!r} to its depends_on"
+                )
 
 
 def topological_sort(dag_json: dict[str, Any]) -> list[str]:
