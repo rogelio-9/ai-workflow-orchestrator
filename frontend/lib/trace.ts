@@ -26,7 +26,7 @@ export type StepResult = {
 /** A node's state in the trace, whether or not it ever produced a result. */
 export type NodeTrace = {
   nodeId: string;
-  status: "SUCCESS" | "FAILED" | "RETRYING" | "PENDING";
+  status: "SUCCESS" | "FAILED" | "RETRYING" | "SKIPPED" | "PENDING";
   attempts: number;
   latestAttempt: StepResult | null;
   /** Every row for this node, oldest first -- the retry history. */
@@ -97,7 +97,11 @@ export function traceTotals(nodes: NodeTrace[]): TraceTotals {
     executionMs: nodes.reduce((sum, node) => sum + node.totalLatencyMs, 0),
     tokens: nodes.reduce((sum, node) => sum + node.totalTokens, 0),
     steps: nodes.length,
-    ran: nodes.filter((node) => node.status !== "PENDING").length,
+    // A skipped branch did not run and should not be counted as though it
+    // did -- "3/4 steps ran" on a routed workflow is the honest figure.
+    ran: nodes.filter(
+      (node) => node.status !== "PENDING" && node.status !== "SKIPPED",
+    ).length,
   };
 }
 

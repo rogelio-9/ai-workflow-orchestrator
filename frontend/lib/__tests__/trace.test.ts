@@ -95,3 +95,16 @@ test("milliseconds switch to seconds above a second", () => {
   assert.equal(formatMs(340), "340ms");
   assert.equal(formatMs(2700), "2.7s");
 });
+
+test("a skipped branch is not counted as having run", () => {
+  const nodes = traceNodes(DAG, [
+    result({ nodeId: "a", status: "SUCCESS" }),
+    result({ nodeId: "b", status: "SKIPPED", latencyMs: null,
+             promptTokens: null, completionTokens: null }),
+  ]);
+  const totals = traceTotals(nodes);
+  // The router chose elsewhere. Counting it as run would report 2/2 on a
+  // workflow where one branch deliberately did nothing.
+  assert.equal(totals.ran, 1);
+  assert.equal(totals.steps, 2);
+});

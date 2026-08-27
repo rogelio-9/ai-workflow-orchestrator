@@ -556,3 +556,11 @@ a.run-id:hover { text-decoration: underline; color: var(--foreground); }
   gap: 0.5rem;
   flex-wrap: wrap;
 }
+
+/* A skipped branch is a decision, not a failure -- muted rather than red. */
+.step-node[data-status="SKIPPED"] {
+  border-left-color: var(--muted);
+  opacity: 0.6;
+}
+
+.badge[data-status="SKIPPED"] { color: var(--muted); border-color: var(--border); }
