@@ -1,0 +1,45 @@
+{
+  "name": "demo · support triage",
+  "description": "A model classifies a message, a router branches on its answer, and the branch not taken is marked SKIPPED rather than left pending. Run it twice with different messages to see both paths.",
+  "input_vars": {"message": "Our production database is down and no customer can check out."},
+  "dag_json": {
+    "nodes": [
+      {
+        "id": "classify",
+        "type": "llm_call",
+        "config": {
+          "model": "$MODEL",
+          "prompt_template": "Reply with exactly one word, either URGENT or NORMAL.\n\nMessage: {{ input.message }}"
+        }
+      },
+      {
+        "id": "decide",
+        "type": "router",
+        "depends_on": ["classify"],
+        "config": {
+          "value": "{{ steps.classify.completion }}",
+          "routes": [{"contains": "urgent", "to": "escalate"}],
+          "default": "acknowledge"
+        }
+      },
+      {
+        "id": "escalate",
+        "type": "llm_call",
+        "depends_on": ["decide"],
+        "config": {
+          "model": "$MODEL",
+          "prompt_template": "Write a one-line escalation note for an on-call engineer.\n\n{{ input.message }}"
+        }
+      },
+      {
+        "id": "acknowledge",
+        "type": "llm_call",
+        "depends_on": ["decide"],
+        "config": {
+          "model": "$MODEL",
+          "prompt_template": "Write a one-line friendly acknowledgement.\n\n{{ input.message }}"
+        }
+      }
+    ]
+  }
+}
