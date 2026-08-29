@@ -43,7 +43,7 @@ test:
 	@cd services/workers      && $(TEST_ENV) .venv/bin/python -m pytest -q
 	@cd frontend && npm test --silent
 
-.PHONY: web token
+.PHONY: web token seed
 
 # Not in docker-compose: the dev server wants fast reloads and a terminal, and
 # containerising it buys nothing until there is something to deploy.
@@ -70,3 +70,13 @@ token:
 	@rm -f /tmp/.wf_token
 	@echo "wrote frontend/.env.local for $(USER_ID) (valid 12h)"
 	@echo "restart 'make web' to pick it up"
+
+# Creates the demo workflows through the API, so they go through the same
+# validation a user's would. Defaults to mock:echo so it works with no API key;
+# SEED_MODEL=gemini:gemini-flash-lite-latest for real output.
+SEED_MODEL ?= mock:echo
+
+seed:
+	@JWT_SECRET=$$(grep '^JWT_SECRET' .env | cut -d= -f2-) \
+		SEED_MODEL=$(SEED_MODEL) \
+		services/api-gateway/.venv/bin/python scripts/seed_demos.py $(USER_ID)
