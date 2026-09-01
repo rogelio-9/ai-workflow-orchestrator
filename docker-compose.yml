@@ -94,7 +94,12 @@ services:
     build:
       context: .
       dockerfile: services/orchestrator/Dockerfile
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    # Migrations run here rather than being a step in the README. On a fresh
+    # database there are no tables at all, so every other service that reads
+    # one fails in a way that looks like a bug rather than a missing step --
+    # and "run this one command first" is the instruction everybody skips.
+    # Alembic takes a lock, so replicas racing on startup is safe.
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
     volumes:
       - ./services/orchestrator:/app
       # Mounting the service over /app hides the image's copy of shared/, so

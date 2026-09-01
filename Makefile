@@ -43,7 +43,7 @@ test:
 	@cd services/workers      && $(TEST_ENV) .venv/bin/python -m pytest -q
 	@cd frontend && npm test --silent
 
-.PHONY: web token seed env
+.PHONY: web token seed env migrate
 
 # Not in docker-compose: the dev server wants fast reloads and a terminal, and
 # containerising it buys nothing until there is something to deploy.
@@ -89,3 +89,8 @@ env:
 	@sed "s|^JWT_SECRET=.*|JWT_SECRET=$$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')|" \
 		.env.example > .env
 	@echo "wrote .env with a generated JWT_SECRET"
+
+# The orchestrator runs this on startup; this target is for applying a new
+# migration without restarting it.
+migrate:
+	@docker compose exec orchestrator alembic upgrade head
