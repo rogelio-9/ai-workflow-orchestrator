@@ -1,7 +1,9 @@
 {
-  "name": "demo · support triage",
-  "description": "A model classifies a message, a router branches on its answer, and the branch not taken is marked SKIPPED rather than left pending. Run it twice with different messages to see both paths.",
-  "input_vars": {"message": "Our production database is down and no customer can check out."},
+  "name": "demo \u00b7 support triage",
+  "description": "A model classifies a message, a router branches on its answer, and the branch not taken is marked SKIPPED rather than left pending. Note: under mock:echo the provider echoes the prompt back, which contains the word URGENT, so the router always takes the escalate branch -- the branching is real, the classification is not. Set SEED_MODEL to a real provider to see it decide.",
+  "input_vars": {
+    "message": "Our production database is down and no customer can check out."
+  },
   "dag_json": {
     "nodes": [
       {
@@ -15,17 +17,26 @@
       {
         "id": "decide",
         "type": "router",
-        "depends_on": ["classify"],
+        "depends_on": [
+          "classify"
+        ],
         "config": {
           "value": "{{ steps.classify.completion }}",
-          "routes": [{"contains": "urgent", "to": "escalate"}],
+          "routes": [
+            {
+              "contains": "urgent",
+              "to": "escalate"
+            }
+          ],
           "default": "acknowledge"
         }
       },
       {
         "id": "escalate",
         "type": "llm_call",
-        "depends_on": ["decide"],
+        "depends_on": [
+          "decide"
+        ],
         "config": {
           "model": "$MODEL",
           "prompt_template": "Write a one-line escalation note for an on-call engineer.\n\n{{ input.message }}"
@@ -34,7 +45,9 @@
       {
         "id": "acknowledge",
         "type": "llm_call",
-        "depends_on": ["decide"],
+        "depends_on": [
+          "decide"
+        ],
         "config": {
           "model": "$MODEL",
           "prompt_template": "Write a one-line friendly acknowledgement.\n\n{{ input.message }}"
