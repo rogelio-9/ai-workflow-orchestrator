@@ -20,7 +20,7 @@ WINDOW_SECONDS = int(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", "60"))
 
 # Check-and-admit has to be atomic: between ZCARD and ZADD, another thread in
 # the gRPC pool can slip through and put us over the provider's quota. This is
-# the Lua fix the worker's lock release still has parked as TODO(locking).
+# the same Lua approach the worker now uses to release its step locks.
 _ADMIT = """
 local dropped = redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then

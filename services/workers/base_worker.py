@@ -41,8 +41,8 @@ LOCK_TTL_SECONDS = 60
 PROCESSED_TTL_SECONDS = 60 * 60 * 24
 STEPS_DONE_TTL_SECONDS = 60 * 60 * 24
 
-# No real executor until the execution engine lands; this hook lets us force
-# failures to exercise the retry path. TODO(executor)
+# Forces named nodes to fail, for exercising the retry ladder and the DLQ
+# against a real stack. Set FAIL_STEPS=node_a,node_b on a worker.
 FAIL_STEPS = set(filter(None, os.environ.get("FAIL_STEPS", "").split(",")))
 
 # The gateway already decided which failures a later attempt could survive.
@@ -52,6 +52,19 @@ TERMINAL_GRPC = {
     grpc.StatusCode.INVALID_ARGUMENT,
     grpc.StatusCode.NOT_FOUND,
 }
+
+
+# Compare-and-delete in one round trip. A lock that expired while this worker
+# was still working can be taken by another; check-then-delete would then have
+# the first worker release a lock it no longer owns, and two workers would run
+# the same step concurrently. The token makes ownership checkable, and Lua is
+# what makes checking and deleting a single operation.
+_RELEASE_LOCK = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 class TerminalStepError(Exception):
@@ -79,6 +92,15 @@ def build_consumer() -> Consumer:
             "enable.auto.commit": False,
         }
     )
+
+
+def release(client: redis.Redis, lock_key: str, token: str) -> bool:
+    """Release a lock this worker still holds. Returns whether it did.
+
+    False is not an error: it means the lock expired and somebody else has it,
+    which is exactly the case a plain delete would have got wrong.
+    """
+    return bool(client.eval(_RELEASE_LOCK, 1, lock_key, token))
 
 
 def build_redis() -> redis.Redis:
@@ -138,14 +160,16 @@ def load_step_ids(engine, run_id: str) -> dict[str, str]:
 
 
 def unblocked_steps(dag_json: dict, done: set[str]) -> list[dict]:
-    # Duplicated from services/orchestrator/app/dag_parser.py rather than
-    # imported, same cross-service argument as build_producer. A shared package
-    # is the real fix. TODO(shared)
+    """Nodes whose dependencies have all completed.
+
+    The counterpart to the orchestrator's ready_steps, which returns only the
+    roots -- together they cover the graph, and neither is a copy of the other.
+    Root steps are published once at run creation, so re-publishing them here
+    would duplicate the first wave every time any step completed.
+    """
     return [
         n
         for n in dag_json.get("nodes", [])
-        # Root steps are the orchestrator's job at run creation; re-publishing
-        # them here would duplicate the first wave on every completion.
         if n.get("depends_on")
         and n["id"] not in done
         and all(dep in done for dep in n["depends_on"])
@@ -574,12 +598,8 @@ def main() -> None:
                 else:
                     retry_payload = {**payload, "attempt": attempt + 1}
             finally:
-                # Check-then-delete is not atomic; a lock that expired mid-work
-                # and was re-taken could be released by the wrong owner. Needs a
-                # Lua script (Redis SET docs) to do both in one round trip.
-                # TODO(locking)
-                if r.get(lock_key) == token:
-                    r.delete(lock_key)
+                # Released only if this worker still owns it -- see _RELEASE_LOCK.
+                release(r, lock_key, token)
 
             # Republish only after the lock is released, or the redelivery lands
             # while this worker still holds it and gets dropped by the skip path.
