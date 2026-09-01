@@ -9,7 +9,7 @@ distributed job rather than a loop in one process. Every run is pinned to an
 immutable snapshot of the graph it executed, so editing a workflow never
 rewrites the history of what already ran.
 
-![status](https://img.shields.io/badge/tests-219%20passing-2f9e44)
+![status](https://img.shields.io/badge/tests-223%20passing-2f9e44)
 ![python](https://img.shields.io/badge/python-3.12-3776ab)
 ![typescript](https://img.shields.io/badge/typescript-5-3178c6)
 
@@ -177,13 +177,13 @@ the only version a user can debug.
 ## Testing
 
 ```bash
-make test     # 219 tests across five suites
+make test     # 223 tests across five suites
 ```
 
 | suite | count | covers |
 |---|---|---|
 | orchestrator | 54 | graph validation, versioning, retries, soft delete, demos |
-| workers | 61 | routing, templating, branch selection, SSRF, terminal failures |
+| workers | 65 | routing, templating, branch selection, SSRF, terminal failures |
 | api-gateway | 37 | ownership on reads and writes, DataLoader batching, rate limits |
 | llm-gateway | 20 | provider taxonomy, retry ladder, deadlines |
 | frontend | 47 | layout, trace folding, polling intervals, run durations |
@@ -208,8 +208,9 @@ Being explicit, since the shape of the project invites the assumption:
   `make token` away. There is no user store.
 - **Node positions are not persisted.** The canvas is laid out by dagre on
   every render, so dragging is disabled rather than silently discarded.
-- **`TODO(locking)`** — the distributed lock release is not atomic. It needs a
-  Lua compare-and-delete, the same pattern the rate limiter already uses.
+- **Token counts from the mock provider are a character heuristic**, not a real
+  tokenizer. They exist so the trace has a number to show; do not read them as
+  cost estimates.
 
 ---
 
