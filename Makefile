@@ -43,7 +43,7 @@ test:
 	@cd services/workers      && $(TEST_ENV) .venv/bin/python -m pytest -q
 	@cd frontend && npm test --silent
 
-.PHONY: web token seed
+.PHONY: web token seed env
 
 # Not in docker-compose: the dev server wants fast reloads and a terminal, and
 # containerising it buys nothing until there is something to deploy.
@@ -80,3 +80,12 @@ seed:
 	@JWT_SECRET=$$(grep '^JWT_SECRET' .env | cut -d= -f2-) \
 		SEED_MODEL=$(SEED_MODEL) \
 		services/api-gateway/.venv/bin/python scripts/seed_demos.py $(USER_ID)
+
+# Writes .env with a freshly generated signing key. Refuses to clobber an
+# existing one, because overwriting JWT_SECRET invalidates every token already
+# issued and the failure looks like a broken login rather than a lost secret.
+env:
+	@test ! -f .env || { echo ".env already exists; delete it first if you mean to regenerate"; exit 1; }
+	@sed "s|^JWT_SECRET=.*|JWT_SECRET=$$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')|" \
+		.env.example > .env
+	@echo "wrote .env with a generated JWT_SECRET"
