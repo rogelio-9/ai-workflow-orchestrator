@@ -121,6 +121,17 @@ services:
       # retry clears the worker's markers, so the orchestrator needs the same
       # Redis the worker writes them to.
       REDIS_URL: redis://redis:6379
+    # /health runs SELECT 1, so healthy means "can serve a write", not just
+    # "the process is up". python rather than curl: the slim image has no curl,
+    # and installing one to probe an endpoint is a dependency for nothing.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # Migrations run before uvicorn starts; on a fresh database that takes a
+      # few seconds and must not count against retries.
+      start_period: 30s
 
   llm-gateway:
     build:
@@ -172,6 +183,11 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # Every mutation is forwarded here. Without the gate the gateway comes up
+      # while migrations are still running and the first createWorkflow fails
+      # with a connection error that reads like a gateway bug.
+      orchestrator:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg2://orchestrator:orchestrator@postgres:5432/orchestrator
