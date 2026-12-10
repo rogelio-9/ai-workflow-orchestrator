@@ -94,3 +94,29 @@ env:
 # migration without restarting it.
 migrate:
 	@docker compose exec orchestrator alembic upgrade head
+
+.PHONY: loadtest
+
+# Headless Locust against the running compose stack. Results land in
+# loadtest/results/ (gitignored) and a markdown summary is printed for the
+# README. Scale the workers first to compare: the interesting number is how
+# end-to-end p99 moves with llm-worker replicas at the same offered load.
+#   docker compose up -d --scale llm-worker=3 llm-worker
+USERS ?= 20
+SPAWN_RATE ?= 5
+DURATION ?= 2m
+PACING_SECONDS ?= 2.5
+
+loadtest:
+	@test -x loadtest/.venv/bin/locust || { python3 -m venv loadtest/.venv && loadtest/.venv/bin/pip install -q -r loadtest/requirements.txt; }
+	@mkdir -p loadtest/results
+	@stamp=$$(date +%Y%m%d-%H%M%S); \
+	workers=$$(docker compose ps -q llm-worker 2>/dev/null | wc -l | tr -d ' '); \
+	JWT_SECRET=$$(grep '^JWT_SECRET' .env | cut -d= -f2-) \
+	PACING_SECONDS=$(PACING_SECONDS) \
+	loadtest/.venv/bin/locust -f loadtest/locustfile.py --headless \
+		--host http://localhost:4000 \
+		-u $(USERS) -r $(SPAWN_RATE) -t $(DURATION) \
+		--csv loadtest/results/$$stamp --only-summary; \
+	loadtest/.venv/bin/python loadtest/summarize.py loadtest/results/$${stamp}_stats.csv \
+		"$(USERS) users, one run each per $(PACING_SECONDS)s, $(DURATION), $$workers llm-worker(s), mock:echo, $$(git rev-parse --short HEAD)"
