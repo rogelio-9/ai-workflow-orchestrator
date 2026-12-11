@@ -1,0 +1,27 @@
+# The compose kafka-init service, as a Job. Idempotent (--if-not-exists), so
+# re-applying the directory is safe. It retries until the broker answers
+# rather than racing it: Kafka's readiness probe only proves the port is open.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+  namespace: orchestrator
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      containers:
+        - name: create-topics
+          image: confluentinc/cp-kafka:7.6.1
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              for t in workflow.tasks.llm workflow.tasks.tool workflow.tasks.router workflow.tasks.dlq; do
+                kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists \
+                  --topic "$t" --partitions 3 --replication-factor 1
+              done
+              kafka-topics --bootstrap-server kafka:29092 --list

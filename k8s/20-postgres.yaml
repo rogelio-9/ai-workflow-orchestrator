@@ -1,0 +1,53 @@
+# A StatefulSet for the stable volume claim, not for replication: one
+# instance, like compose. A managed database is what production would use;
+# this exists so the cluster comes up with no outside dependencies.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: orchestrator
+spec:
+  selector: {app: postgres}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: orchestrator
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          env:
+            - {name: POSTGRES_USER, value: orchestrator}
+            - {name: POSTGRES_PASSWORD, value: orchestrator}
+            - {name: POSTGRES_DB, value: orchestrator}
+            # The volume's root holds lost+found on some provisioners, and
+            # initdb refuses a non-empty directory.
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "orchestrator"]
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

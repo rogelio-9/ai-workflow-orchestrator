@@ -1,0 +1,25 @@
+# Addresses every service shares. One ConfigMap rather than an env block per
+# Deployment, for the reason docker-compose.yml repeats DATABASE_URL five
+# times and should not: the copy you forget to edit is the one that breaks.
+#
+# JWT_SECRET and GEMINI_API_KEY are not here. scripts/k8s-up.sh creates the
+# app-secrets Secret from .env, so no secret is ever written to this directory.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: orchestrator
+data:
+  DATABASE_URL: postgresql+psycopg2://orchestrator:orchestrator@postgres:5432/orchestrator
+  REDIS_URL: redis://redis:6379
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  LLM_GATEWAY_GRPC: llm-gateway:50052
+  ORCHESTRATOR_URL: http://orchestrator:8000
+  RATE_LIMIT_PER_USER: "30"
+  RATE_LIMIT_GEMINI: "10"
+  # k3d's name for the host machine, where Ollama runs if you use it.
+  OLLAMA_BASE_URL: http://host.k3d.internal:11434
+  # The mock provider answers instantly, which drains any backlog before the
+  # autoscaler's next poll and makes scaling impossible to observe. A second
+  # per call is roughly a small local model, and gives lag time to build.
+  MOCK_LATENCY_MS: "1000"

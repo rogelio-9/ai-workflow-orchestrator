@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: orchestrator
+  namespace: orchestrator
+spec:
+  selector: {app: orchestrator}
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+  namespace: orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: orchestrator}
+  template:
+    metadata:
+      labels: {app: orchestrator}
+    spec:
+      # Compose runs `alembic upgrade head && uvicorn ...` in one command. An
+      # init container is the same ordering with one difference that matters:
+      # a failed migration shows up as Init:Error on the pod rather than as a
+      # web server that never started listening. Alembic takes a lock, so
+      # several replicas starting at once is still safe.
+      initContainers:
+        - name: migrate
+          image: orchestrator/orchestrator:dev
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef: {name: app-config}
+      containers:
+        - name: orchestrator
+          image: orchestrator/orchestrator:dev
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: app-config}
+          ports:
+            - containerPort: 8000
+          # /health runs SELECT 1, so ready means "can serve a write".
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 5
+          # Liveness is not readiness: a Postgres blip should take the pod
+          # out of the Service, not restart a process that is fine. Only a
+          # listener that stops answering at all gets restarted.
+          livenessProbe:
+            tcpSocket: {port: 8000}
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
