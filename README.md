@@ -9,7 +9,7 @@ distributed job rather than a loop in one process. Every run is pinned to an
 immutable snapshot of the graph it executed, so editing a workflow never
 rewrites the history of what already ran.
 
-![status](https://img.shields.io/badge/tests-223%20passing-2f9e44)
+![status](https://img.shields.io/badge/tests-241%20passing-2f9e44)
 ![python](https://img.shields.io/badge/python-3.12-3776ab)
 ![typescript](https://img.shields.io/badge/typescript-5-3178c6)
 
@@ -131,6 +131,73 @@ research` demo goes from ~90s to ~16s.
 
 ---
 
+## Running on Kubernetes
+
+The same system on a local k3s cluster, with the llm and tool workers
+autoscaled on Kafka consumer lag.
+
+```bash
+brew install k3d kubectl      # k3d runs k3s inside Docker
+make env                      # if you have not already
+make k8s-up                   # cluster, images, KEDA, manifests; waits for ready
+make k8s-forward              # api-gateway on localhost:4000 (leave running)
+make seed && make token && make web
+```
+
+Everything that talked to compose on `localhost:4000` now talks to the cluster.
+`make k8s-down` deletes it.
+
+**Why lag and not CPU.** An llm worker spends its life blocked on a gRPC call.
+CPU stays near zero while thousands of steps queue behind it, so a CPU-based
+autoscaler never fires. Consumer lag (published but not yet committed) is the
+queue a user is actually waiting in. Kubernetes' HPA cannot read Kafka, so
+[KEDA](https://keda.sh) reads the lag and feeds it to an HPA it creates:
+`desired = ceil(lag / lagThreshold)`.
+
+**Why the ceiling is 3.** Each topic has 3 partitions, and Kafka gives a
+partition to at most one consumer in a group. A fourth replica would join,
+trigger a rebalance that pauses everyone, and then hold nothing. Past three
+the fix is more partitions, not more pods. A test pins `maxReplicaCount` to
+the partition count so the two cannot drift apart.
+
+**Watching it scale.** In one terminal `make k8s-watch` prints lag, the HPA's
+desired count and ready replicas every five seconds. In another,
+`make loadtest USERS=30 TARGET=k3d`. The mock provider is given a one-second
+latency in the cluster's config (`k8s/10-config.yaml`), because an instant mock
+drains any backlog before the autoscaler's next poll and nothing would ever
+scale.
+
+| manifest | what it is | the decision in it |
+|---|---|---|
+| `20-23` | Postgres, Redis, Zookeeper, Kafka | single instances, like compose; `enableServiceLinks: false` on Kafka, or Kubernetes injects a `KAFKA_PORT` the image refuses to start with |
+| `24-kafka-topics` | the topic Job | idempotent, retries until the broker answers |
+| `30-orchestrator` | API + migrations | migrations in an init container, so a failed one shows as `Init:Error` |
+| `31-llm-gateway` | gRPC gateway | native `grpc:` probes against the health service |
+| `40-workers` | three Deployments, one image | no probes: a stuck consumer shows up as lag, which is what is watched |
+| `50-autoscaling` | KEDA ScaledObjects | scale up fast, scale down one pod per 30s, since every change is a rebalance |
+
+---
+
+## Load testing
+
+```bash
+make loadtest USERS=20 DURATION=2m
+```
+
+[Locust](https://locust.io) drives the GraphQL API headless and prints a
+markdown table. The number that matters is **run end-to-end**: Run pressed to
+a terminal status observed, across the gateway, orchestrator, Kafka, three
+worker hand-offs and the llm-gateway. The mutation's own latency is reported
+next to it, mainly to show how little of the wait it accounts for.
+
+Each virtual user is its own account with its own workflow, a four-step
+diamond on `mock:echo`. That matters because writes are rate-limited per user
+(30/min). Pushing everything through one token would mostly measure the
+limiter. Users are paced at one run per 2.5s, so offered load is
+`USERS / 2.5` runs per second. Raw CSVs land in `loadtest/results/`.
+
+---
+
 ## The parts worth reading
 
 **Copy-on-write versioning** — `services/orchestrator/app/steps.py`
@@ -177,20 +244,22 @@ the only version a user can debug.
 ## Testing
 
 ```bash
-make test     # 223 tests across five suites
+make test     # 241 tests across five suites
 ```
 
 | suite | count | covers |
 |---|---|---|
 | orchestrator | 54 | graph validation, versioning, retries, soft delete, demos |
-| workers | 65 | routing, templating, branch selection, SSRF, terminal failures |
+| workers | 83 | routing, templating, branch selection, SSRF, malformed messages, k8s manifest drift |
 | api-gateway | 37 | ownership on reads and writes, DataLoader batching, rate limits |
 | llm-gateway | 20 | provider taxonomy, retry ladder, deadlines |
 | frontend | 47 | layout, trace folding, polling intervals, run durations |
 
-Roughly 2,900 lines of tests against 5,200 lines of application code. Suites
+Roughly 3,100 lines of tests against 5,300 lines of application code. Suites
 skip themselves when their dependencies are not running, so a partial stack
-gives a usable signal instead of a wall of connection errors.
+gives a usable signal instead of a wall of connection errors. They run against
+the dev database and delete what they wrote when they finish
+(`KEEP_TEST_DATA=1` to keep it).
 
 ---
 
@@ -198,9 +267,10 @@ gives a usable signal instead of a wall of connection errors.
 
 Being explicit, since the shape of the project invites the assumption:
 
-- **No Kubernetes or cloud deployment.** It runs under Docker Compose. Manifests
-  that had never been applied to a real cluster would demonstrate less than a
-  stack that reliably comes up from cold.
+- **No cloud deployment.** It runs under Docker Compose or on a local k3s
+  cluster. The cluster's Postgres, Kafka and Redis are single in-cluster
+  instances; production would use managed services and keep only the
+  application Deployments.
 - **No OR-join.** `depends_on` is AND, so a node fed by two exclusive router
   branches is unreachable and is marked `SKIPPED`. Branch-and-merge diamonds
   are not expressible.
@@ -221,6 +291,8 @@ services/orchestrator   graph validation, runs, publishing   FastAPI + SQLAlchem
 services/api-gateway    GraphQL reads and mutations          Strawberry + DataLoader
 services/llm-gateway    one gRPC surface over providers      grpcio + protobuf
 services/workers        one image, three step types          confluent-kafka
+k8s/                    manifests and lag-based autoscaling  k3s + KEDA
+loadtest/               end-to-end latency under load        Locust
 shared/                 topic routing, templating, routes    imported by both sides
 frontend/               canvas, traces, live polling         Next.js + Apollo + React Flow
 demos/                  seeded example workflows
