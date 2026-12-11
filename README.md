@@ -9,7 +9,7 @@ distributed job rather than a loop in one process. Every run is pinned to an
 immutable snapshot of the graph it executed, so editing a workflow never
 rewrites the history of what already ran.
 
-![status](https://img.shields.io/badge/tests-241%20passing-2f9e44)
+![status](https://img.shields.io/badge/tests-249%20passing-2f9e44)
 ![python](https://img.shields.io/badge/python-3.12-3776ab)
 ![typescript](https://img.shields.io/badge/typescript-5-3178c6)
 
@@ -221,6 +221,27 @@ latency in the cluster's config (`k8s/10-config.yaml`), because an instant mock
 drains any backlog before the autoscaler's next poll and nothing would ever
 scale.
 
+A real run, 30 users against 1-second steps:
+
+```text
+time          lag  desired  running
+21:42:01        0        1        1
+21:42:08       29        3        3     lag appears; scaled to the cap in one sync
+21:42:41       49        3        3     held at 3: KEDA wants 6, partitions allow 3
+21:45:06       41        3        3     load stops
+21:45:32        0        3        3     drained; stabilization window starts
+21:46:26        0        2        2     one pod at a time...
+21:47:06        0        1        1     ...back to the floor
+```
+
+**One bug only a live cluster found.** The first deploy left both ScaledObjects
+`READY False` with `no such host`. KEDA's operator runs in the `keda` namespace,
+where the short Service name `kafka` does not resolve. Fixing the scaler's
+address was not enough on its own: after bootstrap, Kafka tells every client to
+reconnect to its *advertised* address, which was also the short name. Both are
+now `kafka.orchestrator.svc.cluster.local`, and a test fails if either goes
+back. Every manifest had passed schema validation.
+
 | manifest | what it is | the decision in it |
 |---|---|---|
 | `20-23` | Postgres, Redis, Zookeeper, Kafka | single instances, like compose; `enableServiceLinks: false` on Kafka, or Kubernetes injects a `KAFKA_PORT` the image refuses to start with |
@@ -249,6 +270,34 @@ diamond on `mock:echo`. That matters because writes are rate-limited per user
 (30/min). Pushing everything through one token would mostly measure the
 limiter. Users are paced at one run per 2.5s, so offered load is
 `USERS / 2.5` runs per second. Raw CSVs land in `loadtest/results/`.
+
+Three runs on an M-series MacBook Pro, Locust on the same machine as the
+stack, polling every 50 ms (`POLL_SECONDS=0.05`). Polling at the frontend's 1s
+would mostly measure the poll interval: the first attempt at this read 370 ms
+p50 for runs that were finishing in under 280.
+
+| run | offered | completed | run end-to-end p50 / p95 / p99 | what limits it |
+|---|---:|---:|---:|---|
+| compose, 20 users, instant mock | 8 runs/s | 8 runs/s, 0 failures | 200 / 270 / 390 ms | nothing |
+| compose, 60 users, instant mock | 24 runs/s | 21 runs/s, 0 failures | 1.1 / 3.5 / 6.9 s | the API path |
+| k3d, 30 users, 1 s per step | 12 runs/s | 0.63 runs/s | 42 / 60 / 60 s | workers, capped by partitions |
+
+**Under capacity**, a four-step diamond goes from Run to COMPLETE in about
+200 ms across every hop. `runWorkflow` itself is 89 ms of that.
+
+**At 60 users the API saturates, not the workers.** `runWorkflow` p50 went from
+89 to 340 ms and `poll run` from 10 to 120 ms. Neither touches a worker, and an
+instant mock gives one llm-worker nothing to struggle with. The next fix there
+is more gateway and orchestrator replicas, not more workers. Part of that load
+is the test's own polling: 94 reads per second at 60 users.
+
+**On k3d with one-second steps, the ceiling is exactly where arithmetic puts
+it.** Three workers do 3 steps per second; at four steps a run that is 45 runs
+per minute, and the run completed 38. End-to-end is pure queueing, which
+Little's law confirms: 30 runs in flight at 0.63 per second is about 47 s, and
+the measured mean was 40. The 8 failures are runs still RUNNING when Locust's
+60 s client timeout fired; every run in the database finished COMPLETE. More replicas would not help:
+the fix past this point is more partitions.
 
 ---
 
@@ -298,13 +347,13 @@ the only version a user can debug.
 ## Testing
 
 ```bash
-make test     # 241 tests across five suites
+make test     # 249 tests across five suites
 ```
 
 | suite | count | covers |
 |---|---|---|
-| orchestrator | 54 | graph validation, versioning, retries, soft delete, demos |
-| workers | 83 | routing, templating, branch selection, SSRF, malformed messages, k8s manifest drift |
+| orchestrator | 61 | graph validation, versioning, retries, soft delete, input defaults, demos |
+| workers | 84 | routing, templating, branch selection, SSRF, malformed messages, k8s manifest drift |
 | api-gateway | 37 | ownership on reads and writes, DataLoader batching, rate limits |
 | llm-gateway | 20 | provider taxonomy, retry ladder, deadlines |
 | frontend | 47 | layout, trace folding, polling intervals, run durations |
