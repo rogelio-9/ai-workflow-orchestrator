@@ -1,2 +1,4 @@
 -r requirements.txt
 pytest==8.3.4
+# test_k8s_manifests.py only; nothing at runtime reads YAML.
+PyYAML==6.0.3
