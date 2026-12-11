@@ -1,0 +1,2 @@
+locust==2.48.0
+python-jose[cryptography]==3.5.0

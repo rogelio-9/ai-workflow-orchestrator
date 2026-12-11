@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import Workflow, Run, Step
 from app.schemas import WorkflowCreate, WorkflowRead, WorkflowUpdate, RunCreate, RunRead
-from app.dag_parser import InvalidDag, ready_steps, topological_sort
+from app.dag_parser import (
+    InvalidDag, MissingInputs, ready_steps, resolve_inputs, topological_sort,
+)
 from app.kafka_producer import flush, publish_step
 from app.steps import sync_steps
 from app.retry_run import retry_run
@@ -103,13 +105,17 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
 
     try:
         topological_sort(workflow.dag_json)
-    except InvalidDag as exc:
+        input_vars = resolve_inputs(workflow.dag_json, payload.input_vars)
+    except (InvalidDag, MissingInputs) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     # Pinned at creation: a retry must resume against the graph this run
-    # started on, not whatever it has been edited into since.
+    # started on, not whatever it has been edited into since. The resolved
+    # inputs are pinned the same way.
     run = Run(
-        **payload.model_dump(),
+        workflow_id=payload.workflow_id,
+        triggered_by=payload.triggered_by,
+        input_vars=input_vars,
         status="PENDING",
         workflow_version=workflow.version,
     )
@@ -137,7 +143,7 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                 "step_type": node.get("type"),
                 "attempt": 1,
                 "config": node.get("config", {}),
-                "input_vars": payload.input_vars or {},
+                "input_vars": input_vars,
                 "published_at": published_at,
             }
         )

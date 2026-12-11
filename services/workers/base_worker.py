@@ -75,6 +75,59 @@ class TerminalStepError(Exception):
     executes -- still burned the whole backoff ladder to reach the same answer.
     """
 
+class MalformedMessage(Exception):
+    """A message no number of retries will make readable.
+
+    Raised before any lock, marker or attempt counter is touched: all of those
+    are keyed on fields this message may not have.
+    """
+
+
+def parse_task(key: bytes | None, value: bytes | None) -> tuple[str, dict]:
+    """Decode a task message into (run_id, payload), or raise MalformedMessage."""
+    try:
+        run_id = key.decode() if key is not None else ""
+        payload = json.loads(value) if value is not None else None
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise MalformedMessage(f"undecodable: {exc}") from exc
+    if not run_id:
+        raise MalformedMessage("no run_id key")
+    # Valid JSON is not enough: `[]` and `"x"` both parse, then fail on the
+    # first .get() with an AttributeError that escapes the same way.
+    if not isinstance(payload, dict):
+        raise MalformedMessage(f"payload is {type(payload).__name__}, not an object")
+    if not payload.get("node_id"):
+        raise MalformedMessage("payload has no node_id")
+    return run_id, payload
+
+
+def poison_envelope(msg, reason: str) -> dict:
+    """DLQ record for a message that could not be parsed.
+
+    The raw value is kept, with undecodable bytes replaced, because whoever
+    reads the DLQ needs to see what was actually sent to work out who sent it.
+    """
+    value = msg.value() or b""
+    return {
+        "failure_reason": "malformed message",
+        "last_error": reason[:500],
+        "raw_value": value[:4096].decode("utf-8", errors="replace"),
+        "source": {
+            "topic": msg.topic(),
+            "partition": msg.partition(),
+            "offset": msg.offset(),
+        },
+        "failed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _as_uuid(s: str) -> str | None:
+    try:
+        return str(uuid.UUID(s))
+    except ValueError:
+        return None
+
+
 running = True
 
 
@@ -421,13 +474,41 @@ def main() -> None:
                 log.error("consumer error: %s", msg.error())
                 continue
 
-            payload = json.loads(msg.value())
+            # An exception here used to escape the loop and kill the process.
+            # The offset was never committed, so the restarted worker read the
+            # same message and died again: one bad message stopped every run
+            # on that partition. Parking it in the DLQ and committing moves on.
+            try:
+                run_id, payload = parse_task(msg.key(), msg.value())
+            except MalformedMessage as exc:
+                log.error("malformed message at %s[%s]@%s: %s",
+                          msg.topic(), msg.partition(), msg.offset(), exc)
+                producer.produce(
+                    DLQ_TOPIC,
+                    key=msg.key(),
+                    value=json.dumps(poison_envelope(msg, str(exc))).encode(),
+                )
+                producer.flush()
+                # If the key still names a run, that run is waiting on a step
+                # that will never execute; fail it rather than leave it RUNNING.
+                failed_run = _as_uuid(msg.key().decode("utf-8", "replace")) if msg.key() else None
+                if failed_run:
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE runs SET status='FAILED', ended_at=now() "
+                                "WHERE id = :run_id AND status IN ('PENDING', 'RUNNING')"
+                            ),
+                            {"run_id": failed_run},
+                        )
+                consumer.commit(msg)
+                continue
+
             # node_id is graph identity (locks, done-set, logs); step_id is the
             # steps row uuid that step_results must reference.
-            node_id = payload.get("node_id")
+            node_id = payload["node_id"]
             step_id = payload.get("step_id")
             attempt = payload.get("attempt", 0)
-            run_id = msg.key().decode()
 
             processed_key = f"processed:step:{run_id}:{node_id}"
             if r.exists(processed_key):

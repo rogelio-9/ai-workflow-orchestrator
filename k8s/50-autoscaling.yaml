@@ -1,0 +1,83 @@
+# Workers scale on consumer lag, not CPU.
+#
+# An llm worker spends its time blocked on a gRPC call: CPU sits near zero
+# while a backlog of thousands of steps builds behind it, so a CPU-based HPA
+# would never scale up. Lag -- messages published but not yet committed by the
+# group -- is the queue a user is actually waiting in.
+#
+# Kubernetes' HPA cannot read Kafka. KEDA reads the lag and serves it to an
+# HPA it creates and owns (`kubectl get hpa -n orchestrator` shows it), so the
+# scaling decision is still the standard HPA algorithm:
+#
+#   desired replicas = ceil(total lag / lagThreshold)
+#
+# capped at maxReplicaCount, and capped again at the partition count. Each
+# topic has 3 partitions, and Kafka gives a partition to at most one consumer
+# in a group, so a 4th replica would sit idle holding nothing. That cap is why
+# maxReplicaCount is 3, not 10: past it, the fix is more partitions, not pods.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: llm-worker
+  namespace: orchestrator
+spec:
+  scaleTargetRef:
+    name: llm-worker
+  # Never zero. Scaling from zero waits for the next poll and a cold start
+  # before the first step runs, which a user sees as a run stuck in PENDING.
+  # With a floor of one, KEDA's own pollingInterval and cooldownPeriod do
+  # nothing (it says so at apply time): KEDA only serves the lag metric, and
+  # the HPA it creates decides, on its 15s sync and the behavior block below.
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # Scale-down is where a consumer-group autoscaler hurts itself: every
+        # replica change is a rebalance, and a rebalance pauses the whole
+        # group. Waiting out short dips avoids flapping between 2 and 3.
+        scaleDown:
+          stabilizationWindowSeconds: 60
+          policies:
+            - {type: Pods, value: 1, periodSeconds: 30}
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - {type: Pods, value: 2, periodSeconds: 15}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.orchestrator.svc.cluster.local:29092
+        # Fully qualified: this is dialled from the keda namespace, where
+        # plain "kafka" resolves to nothing.
+        # Must be the group the workers actually join (base_worker.py:
+        # workflow-workers-<step type>). A typo here reads as zero lag
+        # forever, and nothing ever scales.
+        consumerGroup: workflow-workers-llm_call
+        topic: workflow.tasks.llm
+        # Five waiting steps per replica. At about a second per step on the
+        # mock, roughly five seconds of queue per replica before the HPA's
+        # next sync adds one.
+        lagThreshold: "5"
+        offsetResetPolicy: earliest
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: tool-worker
+  namespace: orchestrator
+spec:
+  scaleTargetRef:
+    name: tool-worker
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.orchestrator.svc.cluster.local:29092
+        consumerGroup: workflow-workers-tool_call
+        topic: workflow.tasks.tool
+        # Higher than the llm worker's: a fetch is short, so the same lag is
+        # less waiting.
+        lagThreshold: "10"
+        offsetResetPolicy: earliest

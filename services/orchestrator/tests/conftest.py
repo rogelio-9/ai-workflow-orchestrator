@@ -26,6 +26,13 @@ def _requires_postgres():
     except Exception as exc:
         pytest.skip(f"postgres not reachable: {exc}", allow_module_level=True)
 
+    from testdb import cleanup_since, db_now
+
+    since = db_now(engine)
+    yield
+    cleanup_since(engine, since)
+    engine.dispose()
+
 
 # shared/ is on PYTHONPATH inside the image; a local pytest run gets neither
 # that nor the mount, so routing would fail to import.

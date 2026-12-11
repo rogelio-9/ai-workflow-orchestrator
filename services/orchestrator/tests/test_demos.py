@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.dag_parser import topological_sort
+from app.dag_parser import resolve_inputs, topological_sort
 
 DEMOS = sorted((Path(__file__).resolve().parents[3] / "demos").glob("*.json"))
 
@@ -38,25 +38,14 @@ def test_a_demo_is_a_valid_dag(path):
 
 
 @pytest.mark.parametrize("path", DEMOS, ids=lambda p: p.stem)
-def test_a_demo_declares_the_inputs_its_templates_read(path):
-    from templating import references
-
+def test_a_demo_runs_with_no_inputs_passed(path):
+    # The Run button sends no input_vars. This test used to check a top-level
+    # "input_vars" key in the demo file, which the seeder never sent anywhere:
+    # every demo passed it, seeded fine, and failed on its first step when
+    # somebody pressed Run. The defaults now live in the graph, and this asks
+    # the same question the orchestrator does when a run is created.
     demo = load(path)
-    declared = set(demo.get("input_vars") or {})
-
-    for node in demo["dag_json"]["nodes"]:
-        for value in (node.get("config") or {}).values():
-            if not isinstance(value, str):
-                continue
-            for reference in references(value):
-                namespace, _, key = reference.partition(".")
-                if namespace == "input":
-                    # Otherwise the demo seeds fine and fails the moment
-                    # somebody runs it, which is worse than not shipping it.
-                    assert key in declared, (
-                        f"{path.name}: node {node['id']!r} reads "
-                        f"{{{{ {reference} }}}} but input_vars has {sorted(declared)}"
-                    )
+    resolve_inputs(demo["dag_json"], None)
 
 
 @pytest.mark.parametrize("path", DEMOS, ids=lambda p: p.stem)

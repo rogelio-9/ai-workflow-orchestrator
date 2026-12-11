@@ -94,3 +94,54 @@ env:
 # migration without restarting it.
 migrate:
 	@docker compose exec orchestrator alembic upgrade head
+
+.PHONY: loadtest
+
+# Headless Locust against the running compose stack. Results land in
+# loadtest/results/ (gitignored) and a markdown summary is printed for the
+# README. Scale the workers first to compare: the interesting number is how
+# end-to-end p99 moves with llm-worker replicas at the same offered load.
+#   docker compose up -d --scale llm-worker=3 llm-worker
+USERS ?= 20
+SPAWN_RATE ?= 5
+DURATION ?= 2m
+PACING_SECONDS ?= 2.5
+# compose or k3d. Only changes how the summary describes the worker count.
+TARGET ?= compose
+
+loadtest:
+	@test -x loadtest/.venv/bin/locust || { python3 -m venv loadtest/.venv && loadtest/.venv/bin/pip install -q -r loadtest/requirements.txt; }
+	@mkdir -p loadtest/results
+	@stamp=$$(date +%Y%m%d-%H%M%S); \
+	if [ "$(TARGET)" = k3d ]; then \
+		workers="autoscaled (k3d, max 3)"; \
+	else \
+		workers=$$(docker compose ps -q llm-worker 2>/dev/null | wc -l | tr -d ' '); \
+	fi; \
+	JWT_SECRET=$$(grep '^JWT_SECRET' .env | cut -d= -f2-) \
+	PACING_SECONDS=$(PACING_SECONDS) \
+	loadtest/.venv/bin/locust -f loadtest/locustfile.py --headless \
+		--host http://localhost:4000 \
+		-u $(USERS) -r $(SPAWN_RATE) -t $(DURATION) \
+		--csv loadtest/results/$$stamp --only-summary; \
+	loadtest/.venv/bin/python loadtest/summarize.py loadtest/results/$${stamp}_stats.csv \
+		"$(USERS) users, one run each per $(PACING_SECONDS)s, $(DURATION), $$workers llm-worker(s), mock:echo, $$(git rev-parse --short HEAD)"
+
+.PHONY: k8s-up k8s-down k8s-forward k8s-watch
+
+# The same system on a local k3s cluster, with llm and tool workers
+# autoscaled on Kafka consumer lag by KEDA. See k8s/50-autoscaling.yaml.
+k8s-up:
+	@scripts/k8s-up.sh
+
+k8s-down:
+	@k3d cluster delete orchestrator
+	@k3d registry delete orchestrator-registry 2>/dev/null || true
+
+# Leave running. Puts the cluster's api-gateway where compose's would be, so
+# make seed, make token, make web and make loadtest work unchanged.
+k8s-forward:
+	@kubectl -n orchestrator port-forward svc/api-gateway 4000:4000
+
+k8s-watch:
+	@scripts/k8s-watch.sh

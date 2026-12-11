@@ -1,8 +1,8 @@
 {
   "name": "demo · parallel research",
   "description": "One fetch fans out to two independent llm steps, which fan back in to a third. The two middle steps run concurrently on different partitions; the join waits for both, which is the dependency rule doing real work.",
-  "input_vars": {"url": "https://example.com"},
   "dag_json": {
+    "inputs": {"url": "https://example.com"},
     "nodes": [
       {
         "id": "fetch",

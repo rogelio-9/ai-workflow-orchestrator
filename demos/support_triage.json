@@ -1,10 +1,10 @@
 {
   "name": "demo \u00b7 support triage",
   "description": "A model classifies a message, a router branches on its answer, and the branch not taken is marked SKIPPED rather than left pending. Note: under mock:echo the provider echoes the prompt back, which contains the word URGENT, so the router always takes the escalate branch -- the branching is real, the classification is not. Set SEED_MODEL to a real provider to see it decide.",
-  "input_vars": {
-    "message": "Our production database is down and no customer can check out."
-  },
   "dag_json": {
+    "inputs": {
+      "message": "Our production database is down and no customer can check out."
+    },
     "nodes": [
       {
         "id": "classify",

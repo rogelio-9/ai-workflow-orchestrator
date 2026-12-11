@@ -1,0 +1,91 @@
+# One image, three Deployments, exactly as in compose: WORKER_STEP_TYPE picks
+# the topic and the consumer group. Separate Deployments are what let each
+# step type scale on its own backlog in 50-autoscaling.yaml.
+#
+# No Service and no probes. A worker accepts no connections, and the failure a
+# probe would catch -- a stuck consumer -- shows up as lag, which is exactly
+# what the autoscaler is watching.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-worker
+  namespace: orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: llm-worker}
+  template:
+    metadata:
+      labels: {app: llm-worker}
+    spec:
+      # base_worker.py stops polling on SIGTERM and closes the consumer, which
+      # hands its partitions back to the group immediately rather than after a
+      # session timeout. A step in flight gets this long to finish first;
+      # past that, the uncommitted offset means another replica redoes it and
+      # the idempotency marker keeps that safe.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: k3d-orchestrator-registry:5050/orchestrator/worker:dev
+          imagePullPolicy: Always
+          envFrom:
+            - configMapRef: {name: app-config}
+          env:
+            - {name: WORKER_STEP_TYPE, value: llm_call}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-worker
+  namespace: orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: tool-worker}
+  template:
+    metadata:
+      labels: {app: tool-worker}
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: k3d-orchestrator-registry:5050/orchestrator/worker:dev
+          imagePullPolicy: Always
+          envFrom:
+            - configMapRef: {name: app-config}
+          env:
+            - {name: WORKER_STEP_TYPE, value: tool_call}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router-worker
+  namespace: orchestrator
+spec:
+  # Not autoscaled: routing is a dictionary lookup against rows already in
+  # Postgres. It never builds a backlog worth a second replica.
+  replicas: 1
+  selector:
+    matchLabels: {app: router-worker}
+  template:
+    metadata:
+      labels: {app: router-worker}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: worker
+          image: k3d-orchestrator-registry:5050/orchestrator/worker:dev
+          imagePullPolicy: Always
+          envFrom:
+            - configMapRef: {name: app-config}
+          env:
+            - {name: WORKER_STEP_TYPE, value: router}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}

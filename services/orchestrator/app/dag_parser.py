@@ -3,7 +3,7 @@ from typing import Any
 
 from routing import UnroutableStep, topic_for
 from router import RouteError, targets as route_targets
-from templating import referenced_steps
+from templating import INPUT_NAMESPACE, referenced_steps, references
 
 
 class InvalidDag(Exception):
@@ -32,6 +32,20 @@ class InvalidRoute(InvalidDag):
     """A router names a branch that is not reachable from it."""
 
 
+class InvalidInputs(InvalidDag):
+    """The graph's input defaults are not a name -> value object."""
+
+
+class MissingInputs(Exception):
+    """A run would start without a value some step's template reads.
+
+    Not an InvalidDag: the graph is fine, this particular run is not. Caught
+    when the run is created, so the caller gets a 400 naming the input instead
+    of a run that fails on its first step with the same information buried in
+    a trace.
+    """
+
+
 class DuplicateNodeId(InvalidDag):
     """Two nodes share an id."""
 
@@ -46,6 +60,9 @@ def validate(dag_json: dict[str, Any]) -> None:
     then reports as a cycle -- a true failure with a false explanation.
     """
     nodes = dag_json.get("nodes", [])
+
+    if not isinstance(dag_json.get("inputs", {}), dict):
+        raise InvalidInputs("inputs must be an object of name: default value")
 
     seen: set[str] = set()
     for node in nodes:
@@ -202,3 +219,44 @@ def topological_sort(dag_json: dict[str, Any]) -> list[str]:
 
 def ready_steps(dag_json: dict[str, Any]) -> list[dict[str, Any]]:
     return [n for n in dag_json.get("nodes", []) if not n.get("depends_on")]
+
+def default_inputs(dag_json: dict[str, Any]) -> dict[str, Any]:
+    """The graph's own defaults for {{ input.* }}, under its "inputs" key.
+
+    Part of dag_json rather than a column so they are versioned with the graph:
+    changing a default is an edit, and a run pins the defaults it started with
+    along with everything else.
+    """
+    return dict(dag_json.get("inputs") or {})
+
+
+def required_inputs(dag_json: dict[str, Any]) -> set[str]:
+    """Every input name some step's config reads, as render_config sees it."""
+    required: set[str] = set()
+    for node in dag_json.get("nodes", []):
+        for value in (node.get("config") or {}).values():
+            for reference in references(value):
+                namespace, _, key = reference.partition(".")
+                if namespace == INPUT_NAMESPACE and key:
+                    required.add(key)
+    return required
+
+
+def resolve_inputs(dag_json: dict[str, Any], provided: dict[str, Any] | None) -> dict[str, Any]:
+    """Defaults overlaid with what the caller passed; raise if anything is missing.
+
+    The result is what gets stored on the run, so the trace and a retry both
+    see the values the run actually used, not just the ones someone typed.
+    """
+    resolved = default_inputs(dag_json)
+    resolved.update(provided or {})
+    missing = sorted(required_inputs(dag_json) - set(resolved))
+    if missing:
+        named = []
+        for name in missing:
+            named.append(f"{{{{ input.{name} }}}}")
+        raise MissingInputs(
+            f"this workflow reads {', '.join(named)} but the run provides no "
+            "value and the graph has no default"
+        )
+    return resolved

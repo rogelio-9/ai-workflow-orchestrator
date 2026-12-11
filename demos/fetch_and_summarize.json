@@ -1,8 +1,8 @@
 {
   "name": "demo · fetch and summarize",
   "description": "A tool step fetches a page; an llm step summarises what it returned. The point is the {{ }} reference: without it the two steps run in order and share nothing.",
-  "input_vars": {"url": "https://example.com"},
   "dag_json": {
+    "inputs": {"url": "https://example.com"},
     "nodes": [
       {
         "id": "fetch",
