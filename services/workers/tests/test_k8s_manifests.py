@@ -40,7 +40,7 @@ def worker_step_types():
     step_types = {}
     for name, deployment in by_kind("Deployment").items():
         container = deployment["spec"]["template"]["spec"]["containers"][0]
-        if container["image"].startswith("orchestrator/worker:"):
+        if "/orchestrator/worker:" in container["image"]:
             for env in container.get("env", []):
                 if env["name"] == "WORKER_STEP_TYPE":
                     step_types[name] = env["value"]

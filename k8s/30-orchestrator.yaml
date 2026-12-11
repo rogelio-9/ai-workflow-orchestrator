@@ -28,15 +28,15 @@ spec:
       # several replicas starting at once is still safe.
       initContainers:
         - name: migrate
-          image: orchestrator/orchestrator:dev
-          imagePullPolicy: IfNotPresent
+          image: k3d-orchestrator-registry:5050/orchestrator/orchestrator:dev
+          imagePullPolicy: Always
           command: ["alembic", "upgrade", "head"]
           envFrom:
             - configMapRef: {name: app-config}
       containers:
         - name: orchestrator
-          image: orchestrator/orchestrator:dev
-          imagePullPolicy: IfNotPresent
+          image: k3d-orchestrator-registry:5050/orchestrator/orchestrator:dev
+          imagePullPolicy: Always
           envFrom:
             - configMapRef: {name: app-config}
           ports:

@@ -23,8 +23,8 @@ spec:
     spec:
       containers:
         - name: llm-gateway
-          image: orchestrator/llm-gateway:dev
-          imagePullPolicy: IfNotPresent
+          image: k3d-orchestrator-registry:5050/orchestrator/llm-gateway:dev
+          imagePullPolicy: Always
           envFrom:
             - configMapRef: {name: app-config}
           env:

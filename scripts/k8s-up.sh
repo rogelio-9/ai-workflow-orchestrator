@@ -11,6 +11,8 @@ set -euo pipefail
 CLUSTER=orchestrator
 NS=orchestrator
 KEDA_VERSION=2.21.0
+REGISTRY=orchestrator-registry
+REGISTRY_PORT=5050
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -19,39 +21,43 @@ for bin in docker k3d kubectl; do
 done
 [ -f .env ] || { echo "no .env; run 'make env' first"; exit 1; }
 
+# A registry k3d runs next to the cluster. Images are pushed to it from the
+# host as localhost:5050/... and the cluster pulls them as
+# k3d-orchestrator-registry:5050/..., the same way it would pull from any
+# real registry. This replaced `k3d image import`, which streams a tarball into
+# the node and failed on Docker Desktop twice: once with an I/O error while
+# still printing "Successfully imported", once by hanging in --mode direct.
+if ! k3d registry get "$REGISTRY" >/dev/null 2>&1; then
+  echo "--- creating registry $REGISTRY on localhost:$REGISTRY_PORT"
+  k3d registry create "$REGISTRY" --port "$REGISTRY_PORT"
+fi
+
 if ! k3d cluster get "$CLUSTER" >/dev/null 2>&1; then
   echo "--- creating k3d cluster $CLUSTER"
   # Traefik is k3s's bundled ingress. Nothing here uses an Ingress, and it
   # costs a few hundred MB on a laptop.
-  k3d cluster create "$CLUSTER" --wait --k3s-arg "--disable=traefik@server:0"
+  k3d cluster create "$CLUSTER" --wait \
+    --registry-use "k3d-$REGISTRY:$REGISTRY_PORT" \
+    --k3s-arg "--disable=traefik@server:0"
 fi
 kubectl config use-context "k3d-$CLUSTER" >/dev/null
 
-echo "--- building images"
-# Tagged :dev and imported straight into the cluster's containerd, so no
-# registry is involved. imagePullPolicy: IfNotPresent in the manifests is what
-# stops the kubelet trying to pull orchestrator/orchestrator:dev from Docker Hub.
-docker build -q -t orchestrator/orchestrator:dev -f services/orchestrator/Dockerfile .
-docker build -q -t orchestrator/llm-gateway:dev  -f services/llm-gateway/Dockerfile .
-docker build -q -t orchestrator/api-gateway:dev  -f services/api-gateway/Dockerfile .
-docker build -q -t orchestrator/worker:dev       -f services/workers/Dockerfile .
-k3d image import -c "$CLUSTER" \
-  orchestrator/orchestrator:dev orchestrator/llm-gateway:dev \
-  orchestrator/api-gateway:dev orchestrator/worker:dev
+# A cluster created before the registry existed cannot pull from it, and the
+# pods would only say ImagePullBackOff. k3d writes the mirror into the node's
+# registries.yaml, so its absence is checkable.
+if ! docker exec "k3d-$CLUSTER-server-0" cat /etc/rancher/k3s/registries.yaml 2>/dev/null \
+     | grep -q "k3d-$REGISTRY"; then
+  echo "cluster $CLUSTER was created without the registry; run 'make k8s-down' and re-run."
+  exit 1
+fi
 
-# k3d prints "Successfully imported" even when containerd inside the node
-# failed to write the layers (seen with a full Docker Desktop disk: "failed to
-# perform sync ... input/output error"). The pods would then sit in
-# ErrImageNeverPull / ImagePullBackOff with nothing pointing back here, so ask
-# the node directly instead of trusting the message.
-imported="$(docker exec "k3d-$CLUSTER-server-0" crictl images 2>/dev/null || true)"
-for img in orchestrator llm-gateway api-gateway worker; do
-  if ! grep -q "orchestrator/$img " <<<"$imported"; then
-    echo "image orchestrator/$img:dev is not in the cluster after import."
-    echo "Usually Docker Desktop's disk is full: check 'docker system df',"
-    echo "then 'docker builder prune -f' and 'docker image prune -f', and re-run."
-    exit 1
-  fi
+echo "--- building and pushing images"
+for svc in orchestrator llm-gateway api-gateway worker; do
+  dockerfile="services/$svc/Dockerfile"
+  [ "$svc" = worker ] && dockerfile=services/workers/Dockerfile
+  docker build -q -t "localhost:$REGISTRY_PORT/orchestrator/$svc:dev" -f "$dockerfile" . >/dev/null
+  docker push -q "localhost:$REGISTRY_PORT/orchestrator/$svc:dev" >/dev/null
+  echo "  pushed orchestrator/$svc:dev"
 done
 
 echo "--- installing KEDA $KEDA_VERSION"
@@ -79,7 +85,8 @@ kubectl -n "$NS" delete job kafka-topics --ignore-not-found >/dev/null
 kubectl apply -f k8s/
 
 # New images under the same :dev tag do not change the pod spec, so apply alone
-# would leave the old code running.
+# would leave the old code running. The restart makes new pods, and
+# imagePullPolicy: Always makes them pull what was just pushed.
 kubectl -n "$NS" rollout restart deploy/orchestrator deploy/llm-gateway deploy/api-gateway \
   deploy/llm-worker deploy/tool-worker deploy/router-worker >/dev/null
 

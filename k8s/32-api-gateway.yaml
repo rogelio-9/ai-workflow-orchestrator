@@ -23,8 +23,8 @@ spec:
     spec:
       containers:
         - name: api-gateway
-          image: orchestrator/api-gateway:dev
-          imagePullPolicy: IfNotPresent
+          image: k3d-orchestrator-registry:5050/orchestrator/api-gateway:dev
+          imagePullPolicy: Always
           envFrom:
             - configMapRef: {name: app-config}
           env:

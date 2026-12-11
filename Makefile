@@ -136,6 +136,7 @@ k8s-up:
 
 k8s-down:
 	@k3d cluster delete orchestrator
+	@k3d registry delete orchestrator-registry 2>/dev/null || true
 
 # Leave running. Puts the cluster's api-gateway where compose's would be, so
 # make seed, make token, make web and make loadtest work unchanged.
