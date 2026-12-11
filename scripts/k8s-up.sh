@@ -39,13 +39,29 @@ k3d image import -c "$CLUSTER" \
   orchestrator/orchestrator:dev orchestrator/llm-gateway:dev \
   orchestrator/api-gateway:dev orchestrator/worker:dev
 
+# k3d prints "Successfully imported" even when containerd inside the node
+# failed to write the layers (seen with a full Docker Desktop disk: "failed to
+# perform sync ... input/output error"). The pods would then sit in
+# ErrImageNeverPull / ImagePullBackOff with nothing pointing back here, so ask
+# the node directly instead of trusting the message.
+imported="$(docker exec "k3d-$CLUSTER-server-0" crictl images 2>/dev/null || true)"
+for img in orchestrator llm-gateway api-gateway worker; do
+  if ! grep -q "orchestrator/$img " <<<"$imported"; then
+    echo "image orchestrator/$img:dev is not in the cluster after import."
+    echo "Usually Docker Desktop's disk is full: check 'docker system df',"
+    echo "then 'docker builder prune -f' and 'docker image prune -f', and re-run."
+    exit 1
+  fi
+done
+
 echo "--- installing KEDA $KEDA_VERSION"
 # Server-side apply: KEDA's CRDs exceed the 256KB annotation limit that a
 # client-side apply writes for last-applied-configuration.
 kubectl apply --server-side --force-conflicts \
   -f "https://github.com/kedacore/keda/releases/download/v${KEDA_VERSION}/keda-${KEDA_VERSION}.yaml" >/dev/null
-kubectl -n keda rollout status deploy/keda-operator --timeout=180s
-kubectl -n keda rollout status deploy/keda-metrics-apiserver --timeout=180s
+# First run pulls KEDA's images; on a slow connection that alone can take minutes.
+kubectl -n keda rollout status deploy/keda-operator --timeout=600s
+kubectl -n keda rollout status deploy/keda-metrics-apiserver --timeout=600s
 
 echo "--- applying manifests"
 kubectl apply -f k8s/00-namespace.yaml >/dev/null
@@ -68,9 +84,9 @@ kubectl -n "$NS" rollout restart deploy/orchestrator deploy/llm-gateway deploy/a
   deploy/llm-worker deploy/tool-worker deploy/router-worker >/dev/null
 
 echo "--- waiting for the stack"
-kubectl -n "$NS" wait --for=condition=complete job/kafka-topics --timeout=300s
+kubectl -n "$NS" wait --for=condition=complete job/kafka-topics --timeout=600s
 for d in orchestrator llm-gateway api-gateway llm-worker tool-worker router-worker; do
-  kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s
+  kubectl -n "$NS" rollout status "deploy/$d" --timeout=600s
 done
 kubectl -n "$NS" get pods
 kubectl -n "$NS" get scaledobject,hpa
