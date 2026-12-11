@@ -28,4 +28,5 @@ postgres_data/
 .vscode/
 .claude/
 
-/notes.sh/loadtest/results/
+/notes.sh
+/loadtest/results/
