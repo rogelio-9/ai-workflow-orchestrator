@@ -35,6 +35,60 @@ rewrites the history of what already ran.
 
 ---
 
+## What it looks like
+
+<table>
+<tr>
+<td width="50%">
+
+**The graph**
+
+Nodes laid out by dependency, coloured by step type. Click one to inspect its
+configuration, retry policy, and what it depends on.
+
+</td>
+<td width="50%">
+
+<img src="docs/screenshots/canvas.png" alt="A workflow on the canvas: a tool_call fanning out to two llm_call steps that fan back into a third">
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+**The trace**
+
+Every step of one run, over the graph that actually executed it. Status,
+attempts, latency and tokens per node; expand a step for its output, or its
+earlier attempts if it was retried.
+
+</td>
+<td width="50%">
+
+<img src="docs/screenshots/trace.png" alt="A run trace: the graph coloured green by outcome above a list of steps with timings and token counts">
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+**Branching**
+
+A router reads a model's answer and picks a path. The branch not taken is
+marked `SKIPPED` — a decision, recorded, rather than a step that silently never
+ran.
+
+</td>
+<td width="50%">
+
+<img src="docs/screenshots/router.png" alt="A routed run where the escalate branch succeeded and the acknowledge branch is marked SKIPPED">
+
+</td>
+</tr>
+</table>
+
+---
+
 ## Architecture
 
 ```mermaid
