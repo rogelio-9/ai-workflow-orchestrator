@@ -87,3 +87,19 @@ def test_the_consumer_group_naming_assumption_still_holds():
     # group_for() assumes the default group is built from the step type. If
     # that changes, the tests above would compare against a made-up name.
     assert base_worker.STEP_TYPE in base_worker.CONSUMER_GROUP
+
+
+def test_kafka_is_reachable_from_kedas_namespace():
+    # KEDA dials Kafka from the keda namespace. A short Service name resolves
+    # only inside orchestrator, so the scaler fails with "no such host" and
+    # never creates its HPA. Kafka's advertised listener has to be the full
+    # name too: clients reconnect to whatever it advertises after bootstrap.
+    full = ".orchestrator.svc.cluster.local:"
+    for name, obj in by_kind("ScaledObject").items():
+        assert full in obj["spec"]["triggers"][0]["metadata"]["bootstrapServers"], name
+    kafka = by_kind("Deployment")["kafka"]["spec"]["template"]["spec"]["containers"][0]
+    advertised = ""
+    for env in kafka["env"]:
+        if env["name"] == "KAFKA_ADVERTISED_LISTENERS":
+            advertised = env["value"]
+    assert full in advertised

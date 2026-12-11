@@ -21,6 +21,15 @@ spec:
     metadata:
       labels: {app: api-gateway}
     spec:
+      # The gateway opens a Postgres connection at startup and exits if it
+      # cannot. Without this it crash-looped five times on a cold cluster
+      # while Postgres initialised: harmless, but it reads as broken and the
+      # restart backoff delays the first good start. pg_isready from the same
+      # image Postgres runs, so there is nothing extra to pull.
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:16
+          command: ["sh", "-c", "until pg_isready -h postgres -U orchestrator; do sleep 2; done"]
       containers:
         - name: api-gateway
           image: k3d-orchestrator-registry:5050/orchestrator/api-gateway:dev

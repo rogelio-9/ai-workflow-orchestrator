@@ -25,10 +25,11 @@ spec:
     name: llm-worker
   # Never zero. Scaling from zero waits for the next poll and a cold start
   # before the first step runs, which a user sees as a run stuck in PENDING.
+  # With a floor of one, KEDA's own pollingInterval and cooldownPeriod do
+  # nothing (it says so at apply time): KEDA only serves the lag metric, and
+  # the HPA it creates decides, on its 15s sync and the behavior block below.
   minReplicaCount: 1
   maxReplicaCount: 3
-  pollingInterval: 5
-  cooldownPeriod: 60
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
@@ -46,14 +47,17 @@ spec:
   triggers:
     - type: kafka
       metadata:
-        bootstrapServers: kafka:29092
+        bootstrapServers: kafka.orchestrator.svc.cluster.local:29092
+        # Fully qualified: this is dialled from the keda namespace, where
+        # plain "kafka" resolves to nothing.
         # Must be the group the workers actually join (base_worker.py:
         # workflow-workers-<step type>). A typo here reads as zero lag
         # forever, and nothing ever scales.
         consumerGroup: workflow-workers-llm_call
         topic: workflow.tasks.llm
         # Five waiting steps per replica. At about a second per step on the
-        # mock, that is roughly five seconds of queue before help arrives.
+        # mock, roughly five seconds of queue per replica before the HPA's
+        # next sync adds one.
         lagThreshold: "5"
         offsetResetPolicy: earliest
 ---
@@ -67,12 +71,10 @@ spec:
     name: tool-worker
   minReplicaCount: 1
   maxReplicaCount: 3
-  pollingInterval: 5
-  cooldownPeriod: 60
   triggers:
     - type: kafka
       metadata:
-        bootstrapServers: kafka:29092
+        bootstrapServers: kafka.orchestrator.svc.cluster.local:29092
         consumerGroup: workflow-workers-tool_call
         topic: workflow.tasks.tool
         # Higher than the llm worker's: a fetch is short, so the same lag is
