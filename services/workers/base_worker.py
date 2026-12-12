@@ -38,6 +38,10 @@ CONSUMER_GROUP = os.environ.get("WORKER_GROUP", f"workflow-workers-{STEP_TYPE}")
 MAX_ATTEMPTS = 3
 
 LOCK_TTL_SECONDS = 60
+# Upper bound on one wait for a contended lock. The wait sleeps on the poll
+# thread, so it holds up the whole partition; short and repeated beats one
+# 60s sleep that stalls every other run hashed to the same partition.
+LOCK_WAIT_MAX_SECONDS = 5
 PROCESSED_TTL_SECONDS = 60 * 60 * 24
 STEPS_DONE_TTL_SECONDS = 60 * 60 * 24
 
@@ -154,6 +158,29 @@ def release(client: redis.Redis, lock_key: str, token: str) -> bool:
     which is exactly the case a plain delete would have got wrong.
     """
     return bool(client.eval(_RELEASE_LOCK, 1, lock_key, token))
+
+
+def lock_wait_seconds(client: redis.Redis, lock_key: str) -> float:
+    """How long to wait before a contended step is worth looking at again.
+
+    The lock's remaining TTL is the longest it can stay held: by then its
+    holder has either finished (the processed marker is set) or died and let
+    it expire. Waiting longer than that only delays recovery.
+    """
+    remaining_ms = client.pttl(lock_key)
+    if remaining_ms < 0:
+        # -2: released since our SET failed. Nothing to wait for.
+        return 0.0
+    return min(remaining_ms / 1000, LOCK_WAIT_MAX_SECONDS)
+
+
+def requeue_payload(payload: dict) -> dict:
+    """The copy of a contended task to put back on the topic.
+
+    attempt is unchanged: losing a lock race is not a failure of the step, and
+    counting it as one would walk a healthy step toward the DLQ.
+    """
+    return {**payload, "lock_waits": payload.get("lock_waits", 0) + 1}
 
 
 def build_redis() -> redis.Redis:
@@ -543,7 +570,29 @@ def main() -> None:
 
             acquired = r.set(lock_key, token, nx=True, ex=LOCK_TTL_SECONDS)
             if not acquired:
-                log.info("node_id=%s already locked, skipping", node_id)
+                # Committing here used to drop the step. The holder is either
+                # still working, or crashed mid-step with its offset
+                # uncommitted, and this message is the rebalance redelivery. In
+                # the second case nothing else will ever run the step, and the
+                # run sits in RUNNING forever. Putting a copy back means it
+                # returns to find the processed marker (holder finished), a
+                # free lock (holder died, TTL expired), or the lock still held
+                # (wait again). The lock's TTL bounds how many rounds that takes.
+                wait = lock_wait_seconds(r, lock_key)
+                requeued = requeue_payload(payload)
+                log.info(
+                    "node_id=%s locked, requeueing in %.1fs (lock_waits=%s)",
+                    node_id, wait, requeued["lock_waits"],
+                )
+                time.sleep(wait)
+                producer.produce(
+                    TOPIC,
+                    key=msg.key(),
+                    value=json.dumps(requeued).encode(),
+                )
+                # Flushed before the commit: committing first and crashing
+                # before delivery would lose the step the same way as before.
+                producer.flush()
                 consumer.commit(msg)
                 continue
 
